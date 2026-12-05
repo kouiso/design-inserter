@@ -18,7 +18,6 @@ jobs:
   php-lint:
     name: PHP Lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -38,6 +37,10 @@ jobs:
       # なぜ: PHP 構文検査に JS 依存の install は不要。
       - name: Shared CI entry contracts
         run: node --test .github/ci/check.test.mjs
+
+      # なぜ: develop 向け PR は test.yml が走らんので、書き方チェックの契約はここでも流す。
+      - name: Issue/PR format check contracts
+        run: node --test tests/format-check.test.mjs
 
       - name: PHP syntax check
         run: node .github/ci/run.mjs php-lint
