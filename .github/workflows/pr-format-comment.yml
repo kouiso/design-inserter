@@ -1,0 +1,43 @@
+name: PR Format Comment
+
+# PR の書き方チェックのコメントを書く。判定の workflow は読み取り専用なので、終わった後にこちらが引き継ぐ。
+# 定義もスクリプトも既定の枝の物だけが動くので、main に入るまでは起動しない。
+# PR の head / merge は取り出さず、PR 側が作った値も受け取らない。
+on:
+  workflow_run:
+    workflows: ["Issue PR Format Check"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  comment:
+    name: Format check comment (PR)
+    # 判定の workflow は issue でも動くので、PR の実行だけを引き継ぐ。
+    if: github.event.workflow_run.event == 'pull_request'
+    # 目印コメントを 2 つ作らないよう、同じ枝の実行は順に流す。
+    # ジョブ側に置くのは、対象外（issue）の実行が待ちの PR を押し出さないようにするため。
+    concurrency:
+      group: format-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Comment format result
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/format-check.mjs

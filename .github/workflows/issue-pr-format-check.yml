@@ -1,17 +1,18 @@
 name: Issue PR Format Check
 
 # issue と PR の書き方（見出しと中身）を文字の規則だけで検査する。AI・外部サービスは使わない。
-# なぜ pull_request_target: fork 由来の PR でもコメントを書ける書き込み権限が要るため。
-# その代わり PR の head（外から来たコード）は絶対に checkout しない。
-# 動かすスクリプトは base 側（issue は既定ブランチ）の .github/scripts だけ。
+# PR はここでは赤・緑の判定だけ（読み取り専用でコメントしない）。コメントは pr-format-comment.yml が書く。
+# 限界: PR の中でこの workflow を書き換えれば外せる。衝突中の PR では起動しない。
+# 書き方のうっかりを知らせる検査で、悪意を止める物ではない。
 #
 # labeled / unlabeled（issue）と converted_to_draft（PR）は、後から対象外になった物に
 # 残っている赤いコメントを「対象外」に更新するために受ける。
+# synchronize は、衝突中で起動しなかった PR が解消の push で検査されるようにするため。
 on:
   issues:
     types: [opened, edited, reopened, labeled, unlabeled]
-  pull_request_target:
-    types: [opened, edited, reopened, ready_for_review, converted_to_draft]
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft]
 
 # イベントごとの権限は各ジョブに付ける。ここは既定（何も書かない）にしておく。
 permissions:
@@ -51,7 +52,7 @@ jobs:
 
   pr-check:
     name: Format check (PR)
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'pull_request'
     # PR は本文だけを見る。同じ PR の実行は新しい方だけ残す。
     concurrency:
       group: format-check-pr-${{ github.event.pull_request.number }}
@@ -60,9 +61,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: write
     steps:
-      # ref を指定しない = PR の base 側の既定の取り出し（head は取らない）。
+      # 読み取り専用で secret も無いので、ci.yml と同じく PR の merge commit をそのまま取り出す。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -74,5 +74,5 @@ jobs:
 
       - name: Check format
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHECK_ONLY: "1"
         run: node .github/scripts/format-check.mjs

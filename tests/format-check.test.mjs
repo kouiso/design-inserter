@@ -221,7 +221,7 @@ test("workflow: 権限はジョブごとに最小、PR の head を取り出さ�
   assert.match(yml, /^ {2}issues:\n {4}types: \[opened, edited, reopened, labeled, unlabeled\]$/m);
   assert.match(
     yml,
-    /^ {2}pull_request_target:\n {4}types: \[opened, edited, reopened, ready_for_review, converted_to_draft\]$/m,
+    /^ {2}pull_request:\n {4}types: \[opened, edited, reopened, synchronize, ready_for_review, converted_to_draft\]$/m,
   );
   // 全体は contents: read だけ。書き込み権限は issue 用・PR 用のジョブにそれぞれ要る分だけ。
   assert.match(yml, /^permissions:\n {2}contents: read\n\n/m);
@@ -231,8 +231,11 @@ test("workflow: 権限はジョブごとに最小、PR の head を取り出さ�
   assert.match(issueJob, /if: github\.event_name == 'issues'/);
   assert.match(issueJob, /permissions:\n {6}contents: read\n {6}issues: write\n/);
   assert.doesNotMatch(issueJob, /pull-requests:/);
-  assert.match(prJob, /if: github\.event_name == 'pull_request_target'/);
-  assert.match(prJob, /permissions:\n {6}contents: read\n {6}pull-requests: write\n/);
+  assert.match(prJob, /if: github\.event_name == 'pull_request'/);
+  // PR 側は読み取りだけ。トークンも secret も渡さず、コメントを触らないモードで走らせる
+  assert.match(prJob, /permissions:\n {6}contents: read\n {4}steps:\n/);
+  assert.doesNotMatch(prJob, /pull-requests:|: write|secrets\.|GITHUB_TOKEN|github\.token/);
+  assert.match(prJob, /CHECK_ONLY: "1"\n/);
   assert.doesNotMatch(prJob, /issues:/);
   // checkout は資格情報を残さず、スクリプトのディレクトリだけ取る
   for (const job of [issueJob, prJob]) {
@@ -252,7 +255,7 @@ test("workflow: 権限はジョブごとに最小、PR の head を取り出さ�
     /concurrency:\n {6}group: format-check-pr-\$\{\{ github\.event\.pull_request\.number \}\}\n {6}cancel-in-progress: true\n/,
   );
   assert.doesNotMatch(issueJob, /cancel-in-progress: true/);
-  assert.doesNotMatch(yml, /\bpull_request:\s*$/m);
+  assert.doesNotMatch(yml, /pull_request_target/);
   assert.doesNotMatch(yml, /pull_request\.head|head_ref|head\.sha|head\.ref/);
   assert.doesNotMatch(yml, /^\s+ref:/m);
   assert.doesNotMatch(yml, /secrets\.(?!GITHUB_TOKEN)/);
@@ -270,6 +273,8 @@ function startFakeApi(initialComments = []) {
     requests: [],
     nextId: 1000,
     failWith: null,
+    failOn: null,
+    pulls: [],
     issue: null,
   };
   const server = createServer((req, res) => {
@@ -284,6 +289,9 @@ function startFakeApi(initialComments = []) {
         res.end(JSON.stringify(json));
       };
       if (state.failWith) return send(state.failWith, { message: "boom" });
+      if (state.failOn?.(req.method, url.pathname)) return send(500, { message: "boom" });
+      // head の絞り込みはあえて掛けない。スクリプト側の照合を試すため。
+      if (req.method === "GET" && url.pathname === "/repos/o/r/pulls") return send(200, state.pulls);
       const issueGet = url.pathname.match(/^\/repos\/o\/r\/issues\/(\d+)$/);
       if (req.method === "GET" && issueGet) {
         return state.issue ? send(200, state.issue) : send(404, { message: "no issue" });
@@ -293,10 +301,12 @@ function startFakeApi(initialComments = []) {
       if (req.method === "GET" && list) {
         const perPage = Number(url.searchParams.get("per_page"));
         const page = Number(url.searchParams.get("page"));
-        return send(200, state.comments.slice((page - 1) * perPage, page * perPage));
+        const own = state.comments.filter((c) => c.number === undefined || c.number === Number(list[1]));
+        return send(200, own.slice((page - 1) * perPage, page * perPage));
       }
       if (req.method === "POST" && list) {
-        const created = { id: state.nextId++, user: { login: COMMENT_AUTHOR }, body: body.body };
+        const number = Number(list[1]);
+        const created = { id: state.nextId++, number, user: { login: COMMENT_AUTHOR }, body: body.body };
         state.comments.push(created);
         return send(201, created);
       }
@@ -1101,4 +1111,203 @@ test("実行: opened / edited / PR は payload の本文で判定し、issue の
   } finally {
     await api.close();
   }
+});
+
+// ---------- PR は判定（読み取りだけ）とコメントの中継（workflow_run）に分ける ----------
+
+const BAD_PR = "書いていない";
+const ago = (minutes) => new Date(Date.parse("2026-01-01T12:00:00Z") - minutes * 60_000).toISOString();
+const relayEvent = (run = {}) => ({
+  action: "completed",
+  workflow_run: {
+    event: "pull_request",
+    conclusion: "failure",
+    created_at: ago(0),
+    head_branch: "feature/x&y#1",
+    head_repository: { id: 55, owner: { login: "forker" } },
+    ...run,
+  },
+});
+const apiPr = (number, body, extra = {}) => ({
+  number,
+  body,
+  user: human,
+  draft: false,
+  state: "open",
+  updated_at: ago(0),
+  head: { ref: "feature/x&y#1", repo: { id: 55 } },
+  base: { repo: { full_name: "o/r" } },
+  ...extra,
+});
+
+async function withApi(fn) {
+  const api = await startFakeApi();
+  try {
+    await fn(api);
+  } finally {
+    await api.close();
+  }
+}
+
+test("判定のみ: CHECK_ONLY=1 はトークン無しで API を 1 回も呼ばず、赤緑は本文で決まる", () =>
+  withApi(async (api) => {
+    api.failWith = 500;
+    const only = { CHECK_ONLY: "1", GITHUB_TOKEN: undefined, GITHUB_REPOSITORY: undefined };
+    const cases = [
+      [prEvent(BAD_PR), 1, /NG:/],
+      [prEvent(GOOD_PR), 0, /OK/],
+      [prEvent(BAD_PR, { draft: true }), 0, /skip: 下書き/],
+      [prEvent(BAD_PR, { user: { login: "dependabot[bot]", type: "Bot" } }), 0, /skip: bot/],
+    ];
+    for (const [event, code, out] of cases) {
+      const r = await runScript(api, event, only);
+      assert.equal(r.code, code, r.stderr);
+      assert.match(r.stdout, out);
+    }
+    // トークンがあっても触らない
+    assert.equal((await runScript(api, prEvent(BAD_PR), { CHECK_ONLY: "1" })).code, 1);
+    assert.equal(api.requests.length, 0);
+  }));
+
+test("中継: 足りない PR に作成し、直ったら同じコメントを更新する（本文は API の今の物）", () =>
+  withApi(async (api) => {
+    api.pulls = [apiPr(8, BAD_PR)];
+    const bad = await runScript(api, relayEvent());
+    assert.equal(bad.code, 1, bad.stderr);
+    const list = api.requests.find((q) => q.path === "/repos/o/r/pulls");
+    assert.equal(
+      list.query,
+      `?state=all&sort=updated&direction=desc&per_page=100&head=${encodeURIComponent("forker:feature/x&y#1")}`,
+    );
+    assert.equal(api.comments.length, 1);
+    assert.equal(api.writes()[0].path, "/repos/o/r/issues/8/comments");
+
+    api.pulls = [apiPr(8, GOOD_PR)];
+    // payload に古い本文が混じっていても使わない
+    const good = await runScript(api, { ...relayEvent({ conclusion: "success" }), pull_request: undefined });
+    assert.equal(good.code, 0, good.stderr);
+    assert.equal(api.writes()[1].method, "PATCH");
+    assert.equal(api.comments.length, 1);
+    assert.match(api.comments[0].body, /書き方チェック: OK/);
+  }));
+
+test("中継: フォークの同名の枝（repo id 違い）・別の枝・別の宛先の PR は触らない", () =>
+  withApi(async (api) => {
+    api.pulls = [
+      apiPr(1, BAD_PR, { head: { ref: "feature/x&y#1", repo: { id: 56 } } }),
+      apiPr(2, BAD_PR, { head: { ref: "feature/x", repo: { id: 55 } } }),
+      apiPr(3, BAD_PR, { head: { ref: "feature/x&y#1", repo: null } }),
+      apiPr(4, BAD_PR, { base: { repo: { full_name: "other/r" } } }),
+    ];
+    const r = await runScript(api, relayEvent());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /::notice::/);
+    assert.equal(api.requests.length, 1);
+  }));
+
+test("中継: 古い閉じた PR は触らず、閉じた直後（実行の 5 分前まで）の物は拾う", () =>
+  withApi(async (api) => {
+    api.pulls = [
+      apiPr(1, BAD_PR, { state: "closed", updated_at: ago(6) }),
+      apiPr(2, BAD_PR, { state: "closed", updated_at: ago(4) }),
+      apiPr(3, BAD_PR, { state: "closed", updated_at: ago(-1) }),
+    ];
+    assert.equal((await runScript(api, relayEvent())).code, 1);
+    assert.deepEqual(
+      api.writes().map((w) => w.path),
+      ["/repos/o/r/issues/2/comments", "/repos/o/r/issues/3/comments"],
+    );
+  }));
+
+test("中継: head_repository が null なら API を呼ばず notice で 0、PR 以外の実行も何もしない", () =>
+  withApi(async (api) => {
+    const gone = await runScript(api, relayEvent({ head_repository: null }));
+    assert.equal(gone.code, 0, gone.stderr);
+    assert.match(gone.stdout, /::notice::/);
+    assert.equal((await runScript(api, relayEvent({ event: "issues" }))).code, 0);
+    assert.equal(api.requests.length, 0);
+  }));
+
+test("中継: payload と PR 番号の型がおかしければ exit 2", () =>
+  withApi(async (api) => {
+    api.pulls = [apiPr(8, BAD_PR)];
+    const broken = [
+      { head_repository: { id: "55", owner: { login: "forker" } } },
+      { head_repository: { id: 55, owner: { login: "" } } },
+      { head_branch: "" },
+      { head_branch: null },
+      { created_at: "いつか" },
+    ];
+    for (const run of broken) assert.equal((await runScript(api, relayEvent(run))).code, 2, JSON.stringify(run));
+    assert.equal(api.requests.length, 0);
+    api.pulls = [apiPr("8/../9", BAD_PR)];
+    assert.equal((await runScript(api, relayEvent())).code, 2);
+    assert.equal(api.writes().length, 0);
+  }));
+
+test("中継: 複数の PR は 1 件が失敗しても残りを処理し、終了コードは一番大きい値", () =>
+  withApi(async (api) => {
+    api.pulls = [apiPr(1, GOOD_PR), apiPr(2, BAD_PR), apiPr(3, BAD_PR)];
+    assert.equal((await runScript(api, relayEvent())).code, 1);
+    api.comments.length = 0;
+    api.failOn = (method, path) => path === "/repos/o/r/issues/2/comments";
+    const r = await runScript(api, relayEvent());
+    assert.equal(r.code, 2, r.stderr);
+    assert.equal(api.comments.length, 1);
+    assert.equal(api.comments[0].number, 3);
+  }));
+
+test("中継: コメントを書けなければ exit 2、ログに枝名の生の改行を出さない", () =>
+  withApi(async (api) => {
+    const branch = "x\n::error::y";
+    api.pulls = [apiPr(8, BAD_PR, { head: { ref: branch, repo: { id: 55 } } })];
+    api.failOn = (method) => method === "POST";
+    const write = await runScript(api, relayEvent({ head_branch: branch }));
+    assert.equal(write.code, 2);
+    assert.match(write.stderr, /HTTP 500/);
+    api.failOn = (method, path) => path === "/repos/o/r/pulls";
+    const list = await runScript(api, relayEvent({ head_branch: branch }));
+    assert.equal(list.code, 2);
+    for (const r of [write, list]) assert.doesNotMatch(r.stdout + r.stderr, /^::error::|forker|%3A/m);
+  }));
+
+test("中継: bot の PR はコメントの API を呼ばず、下書きに戻した PR の赤いコメントは「対象外」になる", () =>
+  withApi(async (api) => {
+    api.pulls = [apiPr(8, BAD_PR, { user: { login: "renovate[bot]", type: "Bot" } })];
+    assert.equal((await runScript(api, relayEvent())).code, 0);
+    assert.equal(api.requests.length, 1);
+    api.pulls = [apiPr(9, BAD_PR)];
+    assert.equal((await runScript(api, relayEvent())).code, 1);
+    api.pulls = [apiPr(9, BAD_PR, { draft: true })];
+    const r = await runScript(api, relayEvent({ conclusion: "success" }));
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(api.comments[0].body, /対象外になったので検査しません/);
+  }));
+
+test("workflow: 中継は既定の枝のスクリプトだけで動き、PR の中身を取り出さない", () => {
+  const read = (name) => readFileSync(join(root, ".github/workflows", name), "utf8");
+  const judge = read("issue-pr-format-check.yml");
+  const yml = read("pr-format-comment.yml");
+  const name = judge.match(/^name: (.+)$/m)[1];
+  assert.ok(yml.includes(`\n  workflow_run:\n    workflows: ["${name}"]\n    types: [completed]\n`));
+  assert.doesNotMatch(yml, /pull_request_target|branches|conclusion|artifact/);
+  assert.match(yml, /if: github\.event\.workflow_run\.event == 'pull_request'\n/);
+  assert.match(yml, /permissions:\n {6}contents: read\n {6}pull-requests: write\n {4}steps:/);
+  assert.equal([...yml.matchAll(/: write$/gm)].length, 1);
+  assert.match(yml, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}\n/);
+  assert.equal([...yml.matchAll(/^\s+ref:/gm)].length, 1);
+  assert.match(yml, /persist-credentials: false\n/);
+  assert.match(yml, /sparse-checkout: \.github\/scripts\n/);
+  assert.match(yml, /timeout-minutes: 5\n/);
+  // 目印コメントを 2 つ作らないよう、同じ枝の実行は順に流す。対象外の実行に押し出されないようジョブ側に置く
+  assert.match(
+    yml,
+    /^ {4}concurrency:\n {6}group: format-comment-\$\{\{ github\.event\.workflow_run\.head_repository\.id \}\}-\$\{\{ github\.event\.workflow_run\.head_branch \}\}\n {6}cancel-in-progress: false\n/m,
+  );
+  // 外から決められる値は group 以外の式に置かない
+  assert.equal([...yml.matchAll(/head_branch \}\}/g)].length, 1);
+  assert.doesNotMatch(yml, /run:.*\$\{\{|head_sha|head_commit|display_title|pull_requests\b/);
+  assert.doesNotMatch(yml, /secrets\.(?!GITHUB_TOKEN)/);
+  const uses = (text) => new Set([...text.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]));
+  assert.deepEqual(uses(yml), uses(judge));
 });
