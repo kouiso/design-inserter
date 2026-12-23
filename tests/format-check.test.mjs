@@ -10,6 +10,7 @@ import test from "node:test";
 import {
   AUTOMATED_ISSUE_LABELS,
   COMMENT_AUTHOR,
+  ISSUE_SECTIONS,
   MARKER,
   apiBase,
   buildComment,
@@ -1034,4 +1035,73 @@ test("実行: opened / edited / PR は payload の本文で判定し、issue の
   } finally {
     await api.close();
   }
+});
+
+// ---------- このリポの issue フォーム（.github/ISSUE_TEMPLATE） ----------
+
+const template = (name) => readFileSync(join(root, ".github/ISSUE_TEMPLATE", name), "utf8");
+
+// フォームの YAML から、本文になる欄（markdown 以外）の label・required・初期値の有無を読む。
+// 依存を足さないための小さな読み取りで、このリポのフォームの書き方（字下げ 2 / 6 の固定）だけを読む。
+function formFields(yml) {
+  return yml
+    .split(/^ {2}- type: /m)
+    .slice(1)
+    .map((block) => ({
+      type: block.match(/^\S+/)[0],
+      label: block.match(/^ {6}label: *(.+?) *$/m)?.[1].replace(/^(["'])(.*)\1$/, "$2"),
+      required: block.match(/^ {6}required: *(\S+)/m)?.[1] === "true",
+      hasValue: /^ {6}value:/m.test(block),
+    }))
+    .filter((f) => f.type !== "markdown");
+}
+
+// GitHub がフォームから作る本文。空の任意欄は _No response_ になる。
+const submit = (fields, values = {}) =>
+  fields.map((f) => `### ${f.label}\n\n${values[f.label] ?? "_No response_"}\n\n`).join("");
+
+const SECTION_NAMES = ["背景", "今どこまで", "次にやること", "誰の判断待ち", "完了条件"];
+const filledValues = () => Object.fromEntries(SECTION_NAMES.map((n) => [n, `${n}の中身`]));
+
+test("フォーム task.yml: 5 欄が ISSUE_SECTIONS と同じ名前・順番で必須、初期値なし、最後に任意の補足", () => {
+  const fields = formFields(template("task.yml"));
+  assert.deepEqual(ISSUE_SECTIONS.map((s) => s.name), SECTION_NAMES);
+  assert.deepEqual(fields.map((f) => f.label), [...SECTION_NAMES, "補足"]);
+  assert.deepEqual(fields.map((f) => f.required), [true, true, true, true, true, false]);
+  assert.ok(fields.every((f) => f.type === "textarea" && !f.hasValue));
+});
+
+test("フォーム task.yml: 埋めて出すと緑。欄を空・「-」にするとその見出しが赤、直すと緑", () => {
+  const fields = formFields(template("task.yml"));
+  const check = (values) => checkIssue(submit(fields, values), { rewrite: true });
+  const green = { ok: true, missing: [], empty: [], invalid: [] };
+  assert.deepEqual(check(filledValues()), green);
+  assert.deepEqual(checkIssue(submit(fields, filledValues())), green);
+  for (const name of SECTION_NAMES) {
+    for (const blank of ["", "-", "_No response_"]) {
+      const r = check({ ...filledValues(), [name]: blank });
+      assert.equal(r.ok, false, `${name} / ${blank}`);
+      assert.deepEqual(r.missing, [], `${name} / ${blank}`);
+      assert.deepEqual(r.empty, [name], `${name} / ${blank}`);
+    }
+    assert.deepEqual(check({ ...filledValues(), [name]: "直した" }), green, name);
+  }
+  assert.deepEqual(check({}).empty, SECTION_NAMES);
+});
+
+test("フォーム task.yml: 秘密を書かない注意書きがあり、ラベル・type は付けない", () => {
+  const yml = template("task.yml");
+  for (const word of ["公開リポ", "秘密の値", "個人のメール", "顧客名", "弱点の手順"]) {
+    assert.ok(yml.includes(word), word);
+  }
+  assert.doesNotMatch(yml, /^(labels|type):/m);
+});
+
+test("フォーム sbi.yml: 空で出した本文は対象外、config.yml は白紙の issue を閉じる", () => {
+  const fields = formFields(template("sbi.yml"));
+  assert.deepEqual(fields.map((f) => [f.label, f.required, f.hasValue]), [["メモ（任意）", false, false]]);
+  const user = { login: "someone", type: "User" };
+  assert.ok(shouldSkip("issue", { user, body: submit(fields) }));
+  assert.equal(shouldSkip("issue", { user, body: submit(fields, { "メモ（任意）": "作業メモ" }) }), null);
+  assert.match(template("config.yml"), /^blank_issues_enabled: false$/m);
 });

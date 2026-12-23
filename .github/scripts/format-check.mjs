@@ -26,6 +26,7 @@ export const AUTOMATED_ISSUE_LABELS = [
 // 先頭が正式名、2つ目以降は別名。別名はアカウント既定の様式
 // （kouiso/.github の ISSUE_TEMPLATE/*.yml と pull_request_template.md）の見出し。
 // 既定の様式に「今どこまで」「誰の判断待ち」に当たる欄は無い。課題の指定どおり別名を作らず必須のままにする。
+// このリポは自前のフォーム（.github/ISSUE_TEMPLATE/task.yml）が正式名の 5 欄を持つ。別名は既定の様式で作った既存の issue 用。
 export const ISSUE_SECTIONS = [
   { name: "背景", prefixes: ["背景", "なぜ直したいか", "なぜ欲しいか", "何が起きたか"] },
   { name: "今どこまで", prefixes: ["今どこまで"] },

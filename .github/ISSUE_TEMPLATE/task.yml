@@ -1,0 +1,61 @@
+name: "作業・不具合・要望"
+description: "不具合の報告、機能の要望、作業の依頼に使います"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ここは公開リポです。秘密の値・個人のメール・顧客名・弱点の手順は書かないでください。
+
+  - type: textarea
+    id: background
+    attributes:
+      label: "背景"
+      description: "なぜやるのか。何に困っているかを書いてください"
+      placeholder: "例：パーツの検索で結果が出ず、目的の物を選べない"
+    validations:
+      required: true
+
+  - type: textarea
+    id: status
+    attributes:
+      label: "今どこまで"
+      description: "分かっていること・済んだこと。まだ何もしていなければ、そう書いてください"
+      placeholder: "例：手元で同じ現象を確認した。直す作業は未着手"
+    validations:
+      required: true
+
+  - type: textarea
+    id: next
+    attributes:
+      label: "次にやること"
+      description: "次に手を付ける作業を書いてください"
+      placeholder: "例：検索の絞り込み条件を調べる"
+    validations:
+      required: true
+
+  - type: textarea
+    id: decision
+    attributes:
+      label: "誰の判断待ち"
+      description: "判断する人と内容。判断待ちが無ければ「なし」と書いてください"
+      placeholder: "例：なし ／ 管理者：この仕様で進めてよいか"
+    validations:
+      required: true
+
+  - type: textarea
+    id: done
+    attributes:
+      label: "完了条件"
+      description: "何がどうなっていれば終わりか。見て分かる事実で書いてください"
+      placeholder: "例：検索語を入れると、該当するパーツが一覧に出る"
+    validations:
+      required: true
+
+  - type: textarea
+    id: note
+    attributes:
+      label: "補足"
+      description: "任意。再現手順、画面の画像、期限など"
+      placeholder: "例：1. 編集画面を開く 2. 検索欄に入力する"
+    validations:
+      required: false
