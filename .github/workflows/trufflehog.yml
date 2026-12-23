@@ -26,7 +26,8 @@ jobs:
           # なぜ: action を SHA で固定しても、検査本体の image は既定の latest で毎回動くため。
           version: "3.99.9@sha256:2ec535840f860aa27f11fee20222fb790326ecd66325c96bd49d02ec6af46eca"
           # なぜ: 有効と確かめられない鍵も止める。候補を外部サービスへ送らないためでもある。
-          extra_args: --no-verification
+          # 起点の commit が無いなどで検査できなかった時も、緑にせず失敗にする。
+          extra_args: --no-verification --fail-on-scan-errors
 
       # なぜ: 版や引数を変えた時に、当たらない検査が緑のまま残らないようにする。
       - name: Setup Node 22

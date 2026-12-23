@@ -27,12 +27,18 @@ test("workflow: action は SHA 固定、検査本体の image はタグ + digest
     assert.match(m[1], /@[0-9a-f]{40}$/, `SHA 固定でない: ${m[1]}`);
   }
   assert.match(inputValue("version") ?? "", /^\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/);
+  // なぜ: 更新の PR が action の SHA だけを上げると、検査本体が古い版のまま残るため。
+  const actionTag = yml.match(/trufflesecurity\/trufflehog@[0-9a-f]{40} # v(\S+)/)?.[1];
+  assert.equal(inputValue("version")?.split("@")[0], actionTag, "action と検査本体の版が違う");
 });
 
 test("workflow: 確認できない鍵も赤にし、鍵の候補を外へ送らない", () => {
   const args = (inputValue("extra_args") ?? "").split(/\s+/);
   assert.ok(args.includes("--no-verification"), "--no-verification が無い");
-  assert.doesNotMatch(yml, /--only-verified|--results/);
+  assert.ok(args.includes("--fail-on-scan-errors"), "--fail-on-scan-errors が無い");
+  assert.doesNotMatch(yml, /--only-verified|--results|--exclude/);
+  // 検査を黙って飛ばす書き方
+  assert.doesNotMatch(yml, /^\s*(?:- )?(?:if|paths|paths-ignore):/m);
   assert.doesNotMatch(yml, /continue-on-error/);
 });
 
@@ -157,6 +163,16 @@ if (!binary && !useDocker) {
       commit("notes.md", "API の token は環境変数から読む。password は書かない。\n");
       const head = commit("app.js", "const token = process.env.GITHUB_TOKEN;\nconsole.log(Boolean(token));\n");
       assertExit(scan(dir, first, head), 0);
+    });
+  });
+
+  test("実走: 起点の commit が無くて検査できない時は緑にしない", () => {
+    withRepo(({ dir, commit }) => {
+      const { text, values } = fakes["秘密鍵"]();
+      const head = commit("key.pem", text);
+      const result = scan(dir, "1".repeat(40), head);
+      assert.notEqual(result.status, 0, "検査できていないのに成功で終わった");
+      assert.equal(values.some((v) => `${result.stdout}${result.stderr}`.includes(v)), false);
     });
   });
 

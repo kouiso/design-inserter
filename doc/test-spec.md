@@ -458,9 +458,9 @@ Template Party 依存のアサーションは鍵なしモードで **skip とし
 | DI-OPS-012 | secret-assignment-bare: 型の注記の形（英語の password: の直後で、後ろが ; , \| ) > [ か行末）だけパスカルケース・全部大文字を除く。= ＝ は・日本語の名前では当てる。名前の後ろは除外語方式（hash / policy / confirm など） | 当たる / 当たらない | 同上 | 自動済 2026-11-27 [ローカル実行] |
 | DI-OPS-013 | bare: 型の注記は ; > [ は無条件、, \| ) と行末は型らしい語尾が必要。注記の除外はパスカルケース全般。password だけの除外は狭め、弱い見本は個別に。confirm は当てる。表の区切り \| を password 系と日本語の名前に認める | 当たる / 当たらない | 同上 | 自動済 2026-11-27 [ローカル実行] |
 | DI-OPS-014 | Markdown の `コード` / **強調** を除いた形でも照合（行番号は元の行、二重に数えない）。名前の直後の注記（パスワード（本番））。\| は行頭が \| の表の行の形のときだけ。sha256sum などと方針の説明は値として当てない | 当たる / 当たらない | 同上 | 自動済 2026-11-27 [ローカル実行] |
-| DI-OPS-015 | 秘密検査の workflow: action は SHA 固定・検査本体の image はタグ + digest 固定、`--no-verification`、PR と main への push、`contents: read` だけ、資格情報を残さない、`continue-on-error` なし | 契約どおり | `tests/secret-scan.test.mjs`（`pnpm test` 経由）+ `actionlint` | 自動済 2026-12-23 [ローカル実行] |
-| DI-OPS-016 | 作り物の AWS キー対・GitHub トークン・秘密鍵の差分は赤（終了コード 183）で、値が出力に出ない。普通の文章とコードは緑 | 期待どおり | `tests/secret-scan.test.mjs`（`TRUFFLEHOG_BIN` で v3.99.9 のバイナリ、CI では `SECRET_SCAN_E2E=docker`） | 自動済 2026-12-23 [ローカル実行]（バイナリのみ。docker の経路は未実走） |
-| DI-OPS-017 | 鍵を足して次の commit で消しても赤。BASE より前の commit にだけある鍵は緑（差分だけ見る） | 期待どおり | 同上 | 自動済 2026-12-23 [ローカル実行]（バイナリのみ。docker の経路は未実走） |
+| DI-OPS-015 | 秘密検査の workflow: action は SHA 固定・検査本体の image はタグ + digest 固定、`--no-verification` と `--fail-on-scan-errors`、PR と main への push、`contents: read` だけ、資格情報を残さない、`continue-on-error` なし | 契約どおり | `tests/secret-scan.test.mjs`（`pnpm test` 経由）+ `actionlint` | 自動済 2026-12-23 [ローカル実行] |
+| DI-OPS-016 | 作り物の AWS キー対・GitHub トークン・秘密鍵の差分は赤（終了コード 183）で、値が出力に出ない。普通の文章とコードは緑 | 期待どおり | `tests/secret-scan.test.mjs`（`TRUFFLEHOG_BIN` で v3.99.9 のバイナリ、CI では `SECRET_SCAN_E2E=docker`） | 自動済 2026-12-23 [ローカル実行]（docker の経路は PR の Secret Scan で実走） |
+| DI-OPS-017 | 鍵を足して次の commit で消しても赤。BASE より前の commit にだけある鍵は緑（差分だけ見る）。起点の commit が無くて検査できない時は成功にしない | 期待どおり | 同上 | 自動済 2026-12-23 [ローカル実行]（docker の経路は PR の Secret Scan で実走） |
 
 ---
 
