@@ -449,7 +449,7 @@ Template Party 依存のアサーションは鍵なしモードで **skip とし
 | DI-OPS-003 | コメント本文とログに、当たった文字を含まない | 含まない | 同上 | 自動済 2026-11-27 [ローカル実行] |
 | DI-OPS-004 | 偽の GitHub API で、目印コメントの作成→更新→OK 更新、bot コメントの除外、なりすまし目印の無視 | 要求と終了コードが期待どおり | 同上（`node:http` のローカルサーバー） | 自動済 2026-11-27 [ローカル実行] |
 | DI-OPS-005 | `PUBLIC_CONTENT_EXTRA_RULES`（環境変数）の追加規則が効く。未設定なら何も足さない | 効く / 足さない | 同上 | 自動済 2026-11-27 [ローカル実行] |
-| DI-OPS-006 | ワークフローの checkout が既定の枝を明示し（PR の head・merge を取り出さない）、最小権限・SHA 固定、review 系イベントの起動と bot 除外 | 契約どおり | 同上 + `actionlint` | 自動済 2026-11-27 [ローカル実行]（実際の起動は main に入ってから。review 系は develop 向け PR で先に動く） |
+| DI-OPS-006 | ワークフローの checkout が既定の枝を明示し（PR の head・merge を取り出さない。読み取り専用の PR 本文の判定ジョブを除く）、最小権限・SHA 固定、review 系イベントの起動と bot 除外 | 契約どおり | 同上 + `actionlint` | 自動済 2026-12-23 [ローカル実行]（実際の起動は main に入ってから。review 系は develop 向け PR で先に動く） |
 | DI-OPS-007 | 持ち主指定の語は総称にまとめ、外の人（OWNER/MEMBER/COLLABORATOR 以外）には行番号・件数を出さない | 「該当あり」だけ | 同上 | 自動済 2026-11-27 [ローカル実行] |
 | DI-OPS-008 | WordPress の define・PHP 配列・日本語の語・全角コロン・記号入りの値を検出し、見本は誤検知しない。Stripe・JWT・Google キー、NFKC・%XX | 検出 / 当たらない | 同上 | 自動済 2026-11-27 [ローカル実行] |
 | DI-OPS-009 | 65536 文字の 1 行で全規則が 500ms 未満。コメントのページング・21 行以上の当たり・ログの改行の無害化・追加規則の型検査 | 期待どおり | 同上 | 自動済 2026-11-27 [ローカル実行] |
@@ -461,6 +461,10 @@ Template Party 依存のアサーションは鍵なしモードで **skip とし
 | DI-OPS-015 | 秘密検査の workflow: action は SHA 固定・検査本体の image はタグ + digest 固定、`--no-verification` と `--fail-on-scan-errors`、PR と main への push、`contents: read` だけ、資格情報を残さない、`continue-on-error` なし | 契約どおり | `tests/secret-scan.test.mjs`（`pnpm test` 経由）+ `actionlint` | 自動済 2026-12-23 [ローカル実行] |
 | DI-OPS-016 | 作り物の AWS キー対・GitHub トークン・秘密鍵の差分は赤（終了コード 183）で、値が出力に出ない。普通の文章とコードは緑 | 期待どおり | `tests/secret-scan.test.mjs`（`TRUFFLEHOG_BIN` で v3.99.9 のバイナリ、CI では `SECRET_SCAN_E2E=docker`） | 自動済 2026-12-23 [ローカル実行]（docker の経路は PR の Secret Scan で実走） |
 | DI-OPS-017 | 鍵を足して次の commit で消しても赤。BASE より前の commit にだけある鍵は緑（差分だけ見る）。起点の commit が無くて検査できない時は成功にしない | 期待どおり | 同上 | 自動済 2026-12-23 [ローカル実行]（docker の経路は PR の Secret Scan で実走） |
+| DI-OPS-040 | PR 本文の判定は `pull_request`。`CHECK_ONLY=1` は API を呼ばず、トークン無しで赤・緑を返す。判定ジョブは `contents: read` だけで secret なし、`pull_request_target` が無い | 期待どおり | `tests/public-content-check.test.mjs`（`pnpm test` 経由）+ `actionlint` | 自動済 2026-12-23 [ローカル実行]（GitHub 上の実際の起動は未確認） |
+| DI-OPS-041 | 中継（`workflow_run`）が PR を head のリポ id と枝で引き直して今の本文を検査し、コメントを作成→OK へ更新。フォークの同名の枝・古い閉じた PR は触らず、閉じた直後の編集は拾う。head が無い・対象 0 件は notice で 0 | 期待どおり | 同上（`node:http` のローカルサーバー） | 自動済 2026-12-23 [ローカル実行]（GitHub 上の実際の起動は未確認） |
+| DI-OPS-042 | 中継の失敗: 型の不備・一覧の取得失敗・コメントの書き込み失敗は 2。複数の PR は 1 件が失敗しても残りを処理。持ち主指定の語は API の author_association で隠し、当たった文字・枝名の改行をログに出さない | 期待どおり | 同上 | 自動済 2026-12-23 [ローカル実行]（GitHub 上の実際の起動は未確認） |
+| DI-OPS-043 | 中継の workflow: 既定の枝だけを取り出し、head・artifact を使わない。`contents: read` と `pull-requests: write` だけ、SHA 固定、判定側の name と一致、head ごとに直列化 | 契約どおり | 同上 + `actionlint` | 自動済 2026-12-23 [ローカル実行]（GitHub 上の実際の起動は未確認） |
 
 ---
 

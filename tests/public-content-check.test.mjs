@@ -203,7 +203,7 @@ test("extractTarget: イベントごとに本文・番号・目印を取り出�
 });
 
 // ---- ローカル HTTP サーバーを GitHub API に見立てた実走 ----
-function startFakeGitHub({ failWrites = false, preload = [] } = {}) {
+function startFakeGitHub({ failWrites = false, preload = [], pulls = [], failIssues = [], brokenPulls = null } = {}) {
   const state = { comments: [...preload], requests: [], nextId: 1000 };
   const server = http.createServer((req, res) => {
     let raw = "";
@@ -223,6 +223,13 @@ function startFakeGitHub({ failWrites = false, preload = [] } = {}) {
         const page = Number(url.searchParams.get("page") ?? 1);
         return send(200, state.comments.filter((c) => c.issue === Number(m[1])).slice((page - 1) * perPage, page * perPage));
       }
+      // なぜ: head の絞り込みを効かせない。本物が余分な PR を返しても、スクリプト側の照合で弾けるかを見るため。
+      if (req.method === "GET" && url.pathname === "/repos/o/r/pulls") {
+        if (brokenPulls === null) return send(200, pulls);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(brokenPulls);
+      }
+      if (req.method === "POST" && failIssues.some((n) => url.pathname === `/repos/o/r/issues/${n}/comments`)) return send(403, { message: "Forbidden" });
       if (failWrites && req.method !== "GET") return send(403, { message: "Resource not accessible by integration" });
       if (req.method === "POST" && (m = url.pathname.match(/^\/repos\/o\/r\/issues\/(\d+)\/comments$/))) {
         const comment = { id: state.nextId++, issue: Number(m[1]), body: body.body, user: { login: "github-actions[bot]" } };
@@ -493,10 +500,10 @@ test("実走: 壊れた追加規則は exit 2 で、中身をログに出さな�
 // ---- ワークフローの契約 ----
 test("ワークフロー: base だけ使い、最小権限・SHA 固定・追加の認証情報なし", () => {
   const w = readFileSync(join(root, ".github/workflows/public-content-check.yml"), "utf8");
-  for (const trigger of ["issues:", "issue_comment:", "pull_request_target:", "pull_request_review_comment:"]) {
+  for (const trigger of ["issues:", "issue_comment:", "pull_request:", "pull_request_review_comment:"]) {
     assert.ok(w.includes(trigger), trigger);
   }
-  assert.ok(/pull_request_target:\n\s+types: \[opened, edited, reopened\]/.test(w));
+  assert.ok(/pull_request:\n\s+types: \[opened, edited, reopened, synchronize\]/.test(w));
   // PR 側のコードを取り出さない: checkout の ref は既定の枝を明示する。
   // （pull_request_review / pull_request_review_comment の GITHUB_SHA は PR のマージコミットなので、ref を省いてはいけない）
   const refs = [...w.matchAll(/^\s*ref:\s*(.+)$/gm)].map((m) => m[1].trim());
@@ -948,7 +955,7 @@ test("ワークフロー: 既定の枝にスクリプトが無い時、成功で
       assert.equal(r.status, 0, name);
       assert.ok(r.stdout.includes("::notice::"));
     }
-    for (const name of ["issues", "issue_comment", "pull_request_target"]) {
+    for (const name of ["issues", "issue_comment", "pull_request"]) {
       const r = exitFor(name);
       assert.equal(r.status, 1, name);
       assert.ok(r.stdout.includes("::error::"), name);
@@ -1318,4 +1325,294 @@ test("bare: 表の見出し行は引き続き当たらない（説明・英語�
   for (const text of [`| ${PW} | 説明 |`, `| ${PW} | Description |`, "| パスワード | 説明 |", `| Field | ${PW} | Description |`, `| ${PW} | --- |`]) {
     assert.deepEqual(scan(text, rules), [], text);
   }
+});
+
+// ======== 起動の切り替え（pull_request_target の遮断への対応、#114） ========
+
+const relayPath = join(root, ".github/workflows/pr-public-content-comment.yml");
+const RUN_CREATED = "2026-01-01T00:10:00Z";
+const BRANCH = "feature/x";
+
+const relayEvent = (run = {}) => ({
+  action: "completed",
+  repository: { full_name: "o/r", default_branch: "main" },
+  workflow_run: {
+    event: "pull_request",
+    conclusion: "failure",
+    created_at: RUN_CREATED,
+    head_branch: BRANCH,
+    head_repository: { id: 111, owner: { login: "fk" } },
+    ...run,
+  },
+});
+
+const pull = (number, body, over = {}) => ({
+  number,
+  state: "open",
+  updated_at: "2026-01-01T00:10:01Z",
+  title: "題名",
+  body,
+  html_url: `https://example.com/o/r/pull/${number}`,
+  author_association: "NONE",
+  head: { ref: BRANCH, repo: { id: 111 } },
+  base: { repo: { full_name: "o/r" } },
+  ...over,
+});
+
+const relay = (api, { event = relayEvent(), extraEnv } = {}) => runScript({ eventName: "workflow_run", event, apiUrl: api.url, extraEnv });
+const commentPaths = (api) => api.state.requests.filter((r) => r.path.includes("/issues/")).map((r) => r.path);
+
+test("CHECK_ONLY: API を 1 回も呼ばず、トークン無しで赤・緑だけを返す", async () => {
+  const api = await startFakeGitHub();
+  try {
+    const secret = fakes["aws-access-key"]();
+    const run = (body) =>
+      runScript({ eventName: "pull_request", event: { pull_request: { number: 5, title: "t", body } }, apiUrl: api.url, extraEnv: { CHECK_ONLY: "1", GITHUB_TOKEN: "" } });
+    let r = await run(`概要\n${secret}`);
+    assert.equal(r.code, 1, r.output);
+    assert.ok(r.output.includes("aws-access-key"), r.output);
+    assert.ok(!r.output.includes(secret));
+    assert.ok(!r.output.includes("::warning"), r.output);
+    r = await run("概要だけ");
+    assert.equal(r.code, 0, r.output);
+    assert.equal(api.state.requests.length, 0);
+  } finally {
+    await api.close();
+  }
+});
+
+test("中継: 足りない PR にコメントを作り、直ったら同じコメントを OK に更新する（本文は API の今の物）", async () => {
+  const secret = fakes["aws-access-key"]();
+  const pulls = [pull(12, `概要\n${secret}`)];
+  const api = await startFakeGitHub({ pulls });
+  try {
+    let r = await relay(api);
+    assert.equal(r.code, 1, r.output);
+    const list = api.state.requests[0];
+    assert.equal(list.path, "/repos/o/r/pulls");
+    const query = new URLSearchParams(list.search);
+    assert.deepEqual(
+      ["state", "sort", "direction", "per_page", "head"].map((k) => query.get(k)),
+      ["all", "updated", "desc", "100", `fk:${BRANCH}`],
+    );
+    assert.ok(list.search.includes("head=fk%3Afeature%2Fx"), list.search);
+    assert.equal(api.writes().length, 1);
+    assert.equal(api.writes()[0].path, "/repos/o/r/issues/12/comments");
+    assert.ok(api.writes()[0].body.body.startsWith("<!-- public-content-check -->"));
+    assert.ok(!api.writes()[0].body.body.includes(secret));
+    assert.ok(!r.output.includes(secret));
+
+    pulls[0].body = "直した";
+    // 結論が success の実行でも中継する（OK への更新のため）。
+    r = await relay(api, { event: relayEvent({ conclusion: "success" }) });
+    assert.equal(r.code, 0, r.output);
+    assert.equal(api.writes().length, 2);
+    assert.equal(api.writes()[1].method, "PATCH");
+    assert.equal(api.writes()[1].path, "/repos/o/r/issues/comments/1000");
+    assert.ok(api.writes()[1].body.body.includes("公開内容チェック: OK"));
+    assert.equal(api.state.comments.length, 1);
+  } finally {
+    await api.close();
+  }
+});
+
+test("中継: 同じ枝名でも別リポ（フォーク）・別の枝・別の base の PR は触らない", async () => {
+  const bad = fakes["aws-access-key"]();
+  const api = await startFakeGitHub({
+    pulls: [
+      pull(1, bad, { head: { ref: BRANCH, repo: { id: 222 } } }),
+      pull(2, bad, { head: { ref: BRANCH, repo: null } }),
+      pull(3, bad, { head: { ref: "feature/y", repo: { id: 111 } } }),
+      pull(4, bad, { base: { repo: { full_name: "other/r" } } }),
+    ],
+  });
+  try {
+    const r = await relay(api);
+    assert.equal(r.code, 0, r.output);
+    assert.ok(r.output.includes("::notice"), r.output);
+    assert.deepEqual(commentPaths(api), []);
+  } finally {
+    await api.close();
+  }
+});
+
+test("中継: 古い閉じた PR は触らず、閉じた直後に編集された PR は拾う（境目は実行の作成の 5 分前）", async () => {
+  const bad = fakes["aws-access-key"]();
+  const api = await startFakeGitHub({
+    pulls: [
+      pull(1, bad, { state: "closed", updated_at: "2026-01-01T00:04:59Z" }),
+      pull(2, bad, { state: "closed", updated_at: "2026-01-01T00:05:00Z" }),
+      pull(3, bad, { state: "closed", updated_at: "2026-01-01T00:10:02Z" }),
+      pull(4, bad, { state: "open", updated_at: "2025-01-01T00:00:00Z" }),
+    ],
+  });
+  try {
+    const r = await relay(api);
+    assert.equal(r.code, 1, r.output);
+    assert.deepEqual(api.writes().map((w) => w.path), [2, 3, 4].map((n) => `/repos/o/r/issues/${n}/comments`));
+    assert.ok(!commentPaths(api).some((p) => p.includes("/issues/1/")));
+  } finally {
+    await api.close();
+  }
+});
+
+test("中継: フォークが消えた（head_repository が null）時と、対象が 0 件の時は notice を出して 0", async () => {
+  const api = await startFakeGitHub();
+  try {
+    let r = await relay(api, { event: relayEvent({ head_repository: null }) });
+    assert.equal(r.code, 0, r.output);
+    assert.ok(r.output.includes("::notice"), r.output);
+    assert.equal(api.state.requests.length, 0);
+    r = await relay(api);
+    assert.equal(r.code, 0, r.output);
+    assert.ok(r.output.includes("::notice"), r.output);
+    assert.equal(api.writes().length, 0);
+  } finally {
+    await api.close();
+  }
+});
+
+test("中継: payload の型がおかしい時は API を呼ばず 2", async () => {
+  const api = await startFakeGitHub();
+  try {
+    for (const run of [
+      { head_repository: { id: "111", owner: { login: "fk" } } },
+      { head_repository: { id: 111, owner: { login: "" } } },
+      { head_repository: { id: 111 } },
+      { head_branch: "" },
+      { head_branch: null },
+      { created_at: "いつか" },
+    ]) {
+      const r = await relay(api, { event: relayEvent(run) });
+      assert.equal(r.code, 2, `${JSON.stringify(run)} ${r.output}`);
+    }
+    assert.equal(api.state.requests.length, 0);
+  } finally {
+    await api.close();
+  }
+});
+
+test("中継: 複数の PR は、1 件の失敗があっても残りを処理し、終了コードは一番大きい値", async () => {
+  const bad = fakes["aws-access-key"]();
+  const api = await startFakeGitHub({ pulls: [pull(1, bad), pull("2", bad), pull(3, bad), pull(4, "普通")], failIssues: [1] });
+  try {
+    const r = await relay(api);
+    assert.equal(r.code, 2, r.output);
+    assert.deepEqual(api.writes().map((w) => w.path), [1, 3].map((n) => `/repos/o/r/issues/${n}/comments`));
+    assert.equal(api.state.comments.length, 1);
+    assert.equal(api.state.comments[0].issue, 3);
+    assert.ok(commentPaths(api).some((p) => p.includes("/issues/4/")), "後ろの PR も見る");
+    assert.ok(!r.output.includes(bad));
+  } finally {
+    await api.close();
+  }
+});
+
+test("中継: コメントを書けなければ 2（書く物が無い緑は 0）", async () => {
+  const pulls = [pull(8, fakes["aws-access-key"]())];
+  const api = await startFakeGitHub({ pulls, failWrites: true });
+  try {
+    let r = await relay(api);
+    assert.equal(r.code, 2, r.output);
+    assert.ok(r.output.includes("コメントを書けませんでした"), r.output);
+    pulls[0].body = "普通";
+    r = await relay(api);
+    assert.equal(r.code, 0, r.output);
+  } finally {
+    await api.close();
+  }
+});
+
+test("中継: 持ち主指定の語は、API の author_association が持ち主側の時だけ行番号と件数を出し、語はどこにも出さない", async () => {
+  const word = "テスト" + "商事";
+  const extraEnv = { PUBLIC_CONTENT_EXTRA_RULES: JSON.stringify([{ id: "customer-names", words: [word] }]) };
+  for (const [association, trusted] of [["OWNER", true], ["CONTRIBUTOR", false], ["SOMETHING_NEW", false], [undefined, false]]) {
+    const api = await startFakeGitHub({ pulls: [pull(9, `1 行目\n${word}`, { author_association: association })] });
+    try {
+      // payload に持ち主側と書いてあっても使わない。
+      const r = await relay(api, { event: relayEvent({ author_association: "OWNER" }), extraEnv });
+      assert.equal(r.code, 1, r.output);
+      const body = api.writes()[0].body.body;
+      assert.ok(body.includes(trusted ? "| 持ち主指定の語 | 本文 | 2 | 1 |" : "| 持ち主指定の語 | 本文 | 非表示 | 該当あり |"), body);
+      assert.equal(r.output.includes("行 2"), trusted, r.output);
+      for (const hidden of [word, "customer-names"]) {
+        assert.ok(!body.includes(hidden));
+        assert.ok(!r.output.includes(hidden));
+      }
+    } finally {
+      await api.close();
+    }
+  }
+});
+
+test("中継: 枝名や壊れた API 応答の中身を、ログに生で出さない", async () => {
+  const branch = "x\n::error::injected";
+  let api = await startFakeGitHub();
+  try {
+    const r = await relay(api, { event: relayEvent({ head_branch: branch }) });
+    assert.ok(!/^::error::injected/m.test(r.output), r.output);
+  } finally {
+    await api.close();
+  }
+  const secret = fakes["aws-access-key"]();
+  api = await startFakeGitHub({ brokenPulls: `${secret} is not json` });
+  try {
+    const r = await relay(api);
+    assert.equal(r.code, 2, r.output);
+    assert.ok(!r.output.includes(secret.slice(0, 8)), r.output);
+  } finally {
+    await api.close();
+  }
+});
+
+// ---- ワークフローの形 ----
+// なぜ: 依存を足さずに、jobs 直下の 1 ジョブ分だけを切り出して調べる。
+function jobBlock(workflow, id) {
+  const jobs = workflow.slice(workflow.indexOf("\njobs:\n"));
+  const start = jobs.indexOf(`\n  ${id}:\n`);
+  assert.ok(start >= 0, id);
+  const rest = jobs.slice(start + 1);
+  const next = rest.slice(1).search(/^ {2}[A-Za-z0-9_-]+:$/m);
+  return next < 0 ? rest : rest.slice(0, next + 1);
+}
+const withoutComments = (text) => text.replace(/^\s*#.*$/gm, "");
+
+test("ワークフロー: pull_request_target が無く、PR 側のジョブは読み取りだけで secret を持たない", () => {
+  const w = withoutComments(readFileSync(join(root, ".github/workflows/public-content-check.yml"), "utf8"));
+  assert.ok(!w.includes("pull_request_target"));
+  const pr = jobBlock(w, "check-pr");
+  assert.match(pr, /if: github\.event_name == 'pull_request'\n/);
+  assert.match(pr, /permissions:\n {6}contents: read\n(?! {6})/);
+  assert.ok(!/write|secrets|GITHUB_TOKEN|github\.token/.test(pr), pr);
+  assert.match(pr, /CHECK_ONLY: "1"/);
+  assert.match(pr, /persist-credentials: false/);
+  assert.ok(!/^\s*ref:/m.test(pr), "PR の merge commit（既定）を検査する");
+  assert.match(jobBlock(w, "check"), /if: github\.event_name != 'pull_request' &&/);
+  // top-level に書き込み権限を置くと、後で足すジョブが引き継ぐ。
+  assert.match(w, /^permissions:\n {2}contents: read\n(?! {2})/m);
+});
+
+test("ワークフロー: 中継は既定の枝だけを取り出し、PR の head・artifact を使わず、最小権限で直列化する", () => {
+  const raw = readFileSync(relayPath, "utf8");
+  const w = withoutComments(raw);
+  const checkName = readFileSync(join(root, ".github/workflows/public-content-check.yml"), "utf8").match(/^name: (.+)$/m)[1];
+  assert.match(w, /workflow_run:\n {4}workflows:\n {6}- "([^"]+)"\n {4}types: \[completed\]/);
+  assert.equal(w.match(/workflows:\n {6}- "([^"]+)"/)[1], checkName);
+  assert.ok(!/pull_request_target|conclusion|artifact/.test(w), w);
+  assert.match(w, /if: github\.event\.workflow_run\.event == 'pull_request'\n/);
+  assert.deepEqual([...w.matchAll(/^\s*ref:\s*(.+)$/gm)].map((m) => m[1]), ["${{ github.event.repository.default_branch }}"]);
+  assert.ok(!/head_sha|head\.sha|head\.ref|head_ref|github\.sha|refs\/pull|merge_commit_sha/.test(w));
+  assert.match(w, /persist-credentials: false/);
+  assert.match(w, /sparse-checkout: \.github/);
+  assert.match(w, /^permissions:\n {2}contents: read\n {2}pull-requests: write\n(?! {2})/m);
+  assert.equal([...w.matchAll(/: write/g)].length, 1);
+  assert.deepEqual([...new Set([...w.matchAll(/secrets\.([A-Za-z0-9_]+)/g)].map((m) => m[1]))].sort(), ["GITHUB_TOKEN", "PUBLIC_CONTENT_EXTRA_RULES"]);
+  // 枝名などを run のシェルへ埋めない。
+  for (const [, command] of w.matchAll(/^\s*run:\s*(.*)$/gm)) assert.equal(command, "node .github/scripts/public-content-check.mjs");
+  assert.match(w, /group: public-content-pr-comment-\$\{\{ github\.event\.workflow_run\.head_repository\.id \}\}-\$\{\{ github\.event\.workflow_run\.head_branch \}\}\n\s+cancel-in-progress: false/);
+  assert.match(w, /timeout-minutes: 5\n/);
+  const sha = (file) => [...file.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]).sort();
+  const base = sha(readFileSync(join(root, ".github/workflows/public-content-check.yml"), "utf8"));
+  assert.ok(sha(w).length >= 2);
+  for (const use of sha(w)) assert.ok(base.includes(use), use);
 });
