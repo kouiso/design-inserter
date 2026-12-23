@@ -8,37 +8,17 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  AUTOMATED_ISSUE_LABELS,
   COMMENT_AUTHOR,
   MARKER,
   apiBase,
   buildComment,
-  checkIssue,
   checkPr,
   hasContent,
-  isBlankBody,
-  rewriteIssueHeadings,
   shouldSkip,
 } from "../.github/scripts/format-check.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const script = join(root, ".github/scripts/format-check.mjs");
-
-const GOOD_ISSUE = `## 背景
-公開リポのため書き方をそろえたい。
-
-## 今どこまで
-- 何も変更していません。
-
-## 次にやること
-1. 検査スクリプトを足す。
-
-## 誰の判断待ち
-- 磯貝さん: マージの可否。
-
-## 完了条件
-- テストで赤→緑を確かめた。
-`;
 
 const GOOD_PR = `## 関連 Issue
 - Refs #114
@@ -55,59 +35,46 @@ const GOOD_PR = `## 関連 Issue
 
 // ---------- 純関数 ----------
 
-test("issue: 5 見出しがそろって中身があれば OK", () => {
-  assert.deepEqual(checkIssue(GOOD_ISSUE), { ok: true, missing: [], empty: [], invalid: [] });
-});
+// PR の 3 節。本文の読み方のテストは、後ろの節をそろえて「概要」「変更内容」の扱いを見る。
+const REF = "## 関連Issue\nRefs #1";
+const TAIL = `## 変更内容\nx\n${REF}`;
+const GREEN = { ok: true, missing: [], empty: [], invalid: [] };
+const ALL = ["概要", "変更内容", "関連Issue"];
 
-test("issue: 見出しが足りないと missing に名前が出る", () => {
-  const body = "## 背景\nあり\n\n## 完了条件\nあり\n";
-  const r = checkIssue(body);
+test("PR: 見出しが足りないと missing に名前が定義の順で出る", () => {
+  const r = checkPr("## 変更内容\nあり\n");
   assert.equal(r.ok, false);
-  assert.deepEqual(r.missing, ["今どこまで", "次にやること", "誰の判断待ち"]);
+  assert.deepEqual(r.missing, ["概要", "関連Issue"]);
   assert.deepEqual(r.empty, []);
 });
 
-test("issue: 空の本文・null は全部 missing", () => {
+test("PR: 空の本文・null は全部 missing", () => {
   for (const body of ["", null, undefined, "   \n\n"]) {
-    assert.equal(checkIssue(body).missing.length, 5);
+    assert.deepEqual(checkPr(body).missing, ALL);
   }
 });
 
-test("issue: 見出しは # 〜 #### を許し、頭が一致すれば足す語を許す", () => {
-  const body = [
-    "# 背景・目的\nあり",
-    "## 今どこまで（2026-10-29 時点）\nあり",
-    "### 次にやること\nあり",
-    "#### 誰の判断待ち\nあり",
-    "## **完了条件**\nあり",
-  ].join("\n\n");
-  assert.equal(checkIssue(body).ok, true);
+test("PR: 見出しは # 〜 #### を許し、頭が一致すれば足す語を許す", () => {
+  const body = ["# 概要・目的\nあり", "### 変更内容（2 点）\nあり", "#### **関連Issue**\nRefs #1"].join("\n\n");
+  assert.equal(checkPr(body).ok, true);
+  assert.equal(checkPr("## 概要\nあり\n\n## 変更内容\nあり\n\n## 関連Issue など\nRefs #1").ok, true);
 });
 
-test("issue: 見出しの途中にだけ語がある・5 階層以上は見出しと見なさない", () => {
-  const body = GOOD_ISSUE.replace("## 背景", "## この背景").replace("## 完了条件", "##### 完了条件");
-  const r = checkIssue(body);
-  assert.deepEqual(r.missing, ["背景", "完了条件"]);
+test("PR: 見出しの途中にだけ語がある・5 階層以上は見出しと見なさない", () => {
+  const body = GOOD_PR.replace("## 概要", "## この概要").replace("## やったこと", "##### やったこと");
+  assert.deepEqual(checkPr(body).missing, ["概要", "変更内容"]);
 });
 
 test("未記入扱い: 見出しだけ・「-」だけ・「- [ ]」だけ・コメントだけ・空白だけ", () => {
-  const unfilled = {
-    背景: "",
-    今どこまで: "-\n",
-    次にやること: "- [ ]\n- [ ] \n",
-    誰の判断待ち: "<!-- ここに書く\n複数行のコメント -->\n",
-    完了条件: "   \n\t\n",
-  };
-  const body = Object.entries(unfilled)
-    .map(([h, c]) => `## ${h}\n${c}`)
-    .join("\n");
-  const r = checkIssue(body);
-  assert.equal(r.ok, false);
-  assert.deepEqual(r.missing, []);
-  assert.deepEqual(r.empty, ["背景", "今どこまで", "次にやること", "誰の判断待ち", "完了条件"]);
+  for (const blank of ["", "-\n", "- [ ]\n- [ ] \n", "<!-- ここに書く\n複数行のコメント -->\n", "   \n\t\n"]) {
+    const r = checkPr(`## 概要\n${blank}\n## 変更内容\n${blank}\n## 関連Issue\n${blank}`);
+    assert.equal(r.ok, false, JSON.stringify(blank));
+    assert.deepEqual(r.missing, [], JSON.stringify(blank));
+    assert.deepEqual(r.empty, ALL, JSON.stringify(blank));
+  }
 });
 
-test("未記入扱い: issue フォームの _No response_ と番号だけの箇条書き", () => {
+test("未記入扱い: _No response_ と番号だけの箇条書き", () => {
   assert.equal(hasContent("_No response_"), false);
   assert.equal(hasContent("1."), false);
   assert.equal(hasContent("* [x]"), false);
@@ -117,22 +84,21 @@ test("未記入扱い: issue フォームの _No response_ と番号だけの箇
 });
 
 test("見出しだけ → 文字を足すと直る（赤→緑）", () => {
-  const bad = GOOD_ISSUE.replace("- 磯貝さん: マージの可否。", "-");
-  assert.deepEqual(checkIssue(bad).empty, ["誰の判断待ち"]);
-  assert.equal(checkIssue(GOOD_ISSUE).ok, true);
+  const bad = GOOD_PR.replace("- スクリプトを足した。", "-");
+  assert.deepEqual(checkPr(bad).empty, ["変更内容"]);
+  assert.equal(checkPr(GOOD_PR).ok, true);
 });
 
 test("コードブロック内の # は見出しにしない", () => {
-  const body = "## 背景\n```\n## 今どこまで\n```\n";
-  const r = checkIssue(body);
-  assert.ok(r.missing.includes("今どこまで"));
+  const r = checkPr("## 概要\n```\n## 変更内容\n```\n");
+  assert.ok(r.missing.includes("変更内容"));
 });
 
 test("深い見出しの下の文は親の節の中身になる / 見出しだけの子は中身にならない", () => {
-  const withChild = GOOD_ISSUE.replace("1. 検査スクリプトを足す。", "#### 手順\n1. 検査スクリプトを足す。");
-  assert.equal(checkIssue(withChild).ok, true);
-  const onlyChild = GOOD_ISSUE.replace("1. 検査スクリプトを足す。", "#### 手順\n");
-  assert.deepEqual(checkIssue(onlyChild).empty, ["次にやること"]);
+  const withChild = GOOD_PR.replace("- スクリプトを足した。", "#### 手順\n- スクリプトを足した。");
+  assert.equal(checkPr(withChild).ok, true);
+  const onlyChild = GOOD_PR.replace("- スクリプトを足した。", "#### 手順\n");
+  assert.deepEqual(checkPr(onlyChild).empty, ["変更内容"]);
 });
 
 test("PR: 概要・変更内容・関連Issue がそろえば OK（スクショ・その他は任意）", () => {
@@ -175,38 +141,26 @@ test("PR: Closes は関連Issue 節の外にあっても数えない", () => {
 });
 
 test("対象外: bot（type も login の [bot] も）", () => {
-  assert.ok(shouldSkip("pr", { user: { login: "renovate[bot]", type: "User" } }));
-  assert.ok(shouldSkip("pr", { user: { login: "someapp", type: "Bot" } }));
-  assert.ok(shouldSkip("issue", { user: { login: "github-actions[bot]" } }));
-  assert.equal(shouldSkip("pr", { user: { login: "kouiso", type: "User" } }), null);
+  assert.ok(shouldSkip({ user: { login: "renovate[bot]", type: "User" } }));
+  assert.ok(shouldSkip({ user: { login: "someapp", type: "Bot" } }));
+  assert.equal(shouldSkip({ user: { login: "someone", type: "User" } }), null);
 });
 
-test("対象外: 下書きの PR だけ（issue の draft 項目は見ない）", () => {
-  const user = { login: "kouiso", type: "User" };
-  assert.ok(shouldSkip("pr", { user, draft: true }));
-  assert.equal(shouldSkip("pr", { user, draft: false }), null);
-});
-
-test("対象外: アラート系ラベルの issue（大文字小文字を問わない）", () => {
-  const user = { login: "kouiso", type: "User" };
-  for (const name of AUTOMATED_ISSUE_LABELS) {
-    assert.ok(shouldSkip("issue", { user, labels: [{ name: "bug" }, { name: name.toUpperCase() }] }), name);
-  }
-  assert.equal(shouldSkip("issue", { user, labels: [{ name: "bug" }, { name: "devin" }] }), null);
-  assert.equal(shouldSkip("issue", { user, labels: [] }), null);
-  // PR のラベルでは除外しない
-  assert.equal(shouldSkip("pr", { user, labels: [{ name: "alert" }] }), null);
+test("対象外: 下書きの PR だけ（ラベルや本文では除外しない）", () => {
+  const user = { login: "someone", type: "User" };
+  assert.ok(shouldSkip({ user, draft: true }));
+  assert.equal(shouldSkip({ user, draft: false }), null);
+  assert.equal(shouldSkip({ user, labels: [{ name: "alert" }] }), null);
+  assert.equal(shouldSkip({ user, body: "### メモ（任意）\n" }), null);
 });
 
 test("コメントは見出し名だけで、本文の文字を引用しない", () => {
   const secret = "SECRET-VALUE-SHOULD-NOT-ECHO";
-  const body = `## 背景\n${secret}\n`;
-  const comment = buildComment("issue", checkIssue(body));
+  const comment = buildComment(checkPr(`## 概要\n${secret}\n`));
   assert.ok(comment.startsWith(MARKER));
   assert.ok(!comment.includes(secret));
-  assert.match(comment, /今どこまで/);
-  assert.match(buildComment("pr", checkPr("## 概要\nあり")), /変更内容（「やったこと」でも可）/);
-  assert.match(buildComment("pr", checkPr(GOOD_PR)), /OK/);
+  assert.match(comment, /変更内容（「やったこと」でも可）/);
+  assert.match(buildComment(checkPr(GOOD_PR)), /OK/);
 });
 
 test("API の基点は GITHUB_API_URL から読む（既定は api.github.com）", () => {
@@ -216,42 +170,29 @@ test("API の基点は GITHUB_API_URL から読む（既定は api.github.com）
 
 // ---------- workflow の形（base のスクリプトだけを使うこと） ----------
 
-test("workflow: 権限はジョブごとに最小、PR の head を取り出さない、actions は SHA 固定", () => {
+test("workflow: 権限は最小、PR の head を取り出さない、actions は SHA 固定", () => {
   const yml = readFileSync(join(root, ".github/workflows/issue-pr-format-check.yml"), "utf8");
-  assert.match(yml, /^ {2}issues:\n {4}types: \[opened, edited, reopened, labeled, unlabeled\]$/m);
+  assert.match(yml, /^name: PR Format Check$/m);
   assert.match(
     yml,
-    /^ {2}pull_request_target:\n {4}types: \[opened, edited, reopened, ready_for_review, converted_to_draft\]$/m,
+    /^on:\n {2}pull_request_target:\n {4}types: \[opened, edited, reopened, ready_for_review, converted_to_draft\]\n\n/m,
   );
-  // 全体は contents: read だけ。書き込み権限は issue 用・PR 用のジョブにそれぞれ要る分だけ。
+  // 全体は contents: read だけ。書き込み権限はジョブに要る分だけ。
   assert.match(yml, /^permissions:\n {2}contents: read\n\n/m);
   const jobs = yml.split(/^jobs:\n/m)[1];
-  const [issueJob, prJob] = jobs.split(/^ {2}pr-check:\n/m);
-  assert.match(issueJob, /^ {2}issue-check:\n/m);
-  assert.match(issueJob, /if: github\.event_name == 'issues'/);
-  assert.match(issueJob, /permissions:\n {6}contents: read\n {6}issues: write\n/);
-  assert.doesNotMatch(issueJob, /pull-requests:/);
-  assert.match(prJob, /if: github\.event_name == 'pull_request_target'/);
-  assert.match(prJob, /permissions:\n {6}contents: read\n {6}pull-requests: write\n/);
-  assert.doesNotMatch(prJob, /issues:/);
+  assert.deepEqual([...jobs.matchAll(/^ {2}([\w-]+):$/gm)].map((m) => m[1]), ["pr-check"]);
+  assert.match(jobs, /if: github\.event_name == 'pull_request_target'/);
+  assert.match(jobs, /permissions:\n {6}contents: read\n {6}pull-requests: write\n/);
+  assert.doesNotMatch(yml, /issues:/);
   // checkout は資格情報を残さず、スクリプトのディレクトリだけ取る
-  for (const job of [issueJob, prJob]) {
-    assert.match(job, /persist-credentials: false/);
-    assert.match(job, /sparse-checkout: \.github\/scripts\n/);
-  }
-  assert.equal([...yml.matchAll(/persist-credentials: false/g)].length, 2);
-  assert.equal([...yml.matchAll(/sparse-checkout: /g)].length, 2);
-  // 同時実行はジョブごと。issue は取り消さず順に流し（opened が消えると判定がぶれる）、PR は新しい方だけ残す
+  assert.equal([...yml.matchAll(/persist-credentials: false/g)].length, 1);
+  assert.equal([...yml.matchAll(/sparse-checkout: \.github\/scripts\n/g)].length, 1);
+  // 同じ PR の実行は新しい方だけ残す
   assert.doesNotMatch(yml, /^concurrency:/m);
   assert.match(
-    issueJob,
-    /concurrency:\n {6}group: format-check-issue-\$\{\{ github\.event\.issue\.number \}\}\n {6}cancel-in-progress: false\n/,
-  );
-  assert.match(
-    prJob,
+    jobs,
     /concurrency:\n {6}group: format-check-pr-\$\{\{ github\.event\.pull_request\.number \}\}\n {6}cancel-in-progress: true\n/,
   );
-  assert.doesNotMatch(issueJob, /cancel-in-progress: true/);
   assert.doesNotMatch(yml, /\bpull_request:\s*$/m);
   assert.doesNotMatch(yml, /pull_request\.head|head_ref|head\.sha|head\.ref/);
   assert.doesNotMatch(yml, /^\s+ref:/m);
@@ -270,7 +211,6 @@ function startFakeApi(initialComments = []) {
     requests: [],
     nextId: 1000,
     failWith: null,
-    issue: null,
   };
   const server = createServer((req, res) => {
     let raw = "";
@@ -284,10 +224,6 @@ function startFakeApi(initialComments = []) {
         res.end(JSON.stringify(json));
       };
       if (state.failWith) return send(state.failWith, { message: "boom" });
-      const issueGet = url.pathname.match(/^\/repos\/o\/r\/issues\/(\d+)$/);
-      if (req.method === "GET" && issueGet) {
-        return state.issue ? send(200, state.issue) : send(404, { message: "no issue" });
-      }
       const list = url.pathname.match(/^\/repos\/o\/r\/issues\/(\d+)\/comments$/);
       const one = url.pathname.match(/^\/repos\/o\/r\/issues\/comments\/(\d+)$/);
       if (req.method === "GET" && list) {
@@ -346,44 +282,42 @@ function runScript(api, event, extraEnv = {}) {
   });
 }
 
-const human = { login: "kouiso", type: "User" };
-const issueEvent = (body, extra = {}) => ({
-  action: "opened",
-  issue: { number: 7, body, user: human, labels: [], ...extra },
-});
+const human = { login: "someone", type: "User" };
+// issue のイベント（検査しない側の確認にだけ使う）。
+const issueEvent = (body) => ({ action: "opened", issue: { number: 7, body, user: human, labels: [] } });
 const prEvent = (body, extra = {}) => ({
   action: "opened",
   pull_request: { number: 8, body, user: human, draft: false, ...extra },
 });
 
-test("実行: 足りない issue → コメントを 1 つ作って exit 1、直すと同じコメントが OK に更新されて exit 0", async () => {
+test("実行: 足りない PR → コメントを 1 つ作って exit 1、直すと同じコメントが OK に更新されて exit 0", async () => {
   const api = await startFakeApi();
   try {
-    const bad = await runScript(api, issueEvent("## 背景\nあり\n"));
+    const bad = await runScript(api, prEvent("## 概要\nあり\n"));
     assert.equal(bad.code, 1, bad.stderr);
     assert.equal(api.writes().length, 1);
     assert.equal(api.writes()[0].method, "POST");
-    assert.equal(api.writes()[0].path, "/repos/o/r/issues/7/comments");
+    assert.equal(api.writes()[0].path, "/repos/o/r/issues/8/comments");
     assert.equal(api.writes()[0].auth, "Bearer test-token-not-real");
     assert.ok(api.writes()[0].body.body.startsWith(MARKER));
     assert.equal(api.comments.length, 1);
 
     // まだ足りないまま編集 → 新規投稿しない（内容が同じなら何も書かない）
-    const again = await runScript(api, issueEvent("## 背景\nあり\n", { action: "edited" }));
+    const again = await runScript(api, { ...prEvent("## 概要\nあり\n"), action: "edited" });
     assert.equal(again.code, 1);
     assert.equal(api.writes().length, 1);
 
     // 少しだけ直した（足りない項目が変わる）→ 同じコメントを PATCH
-    const partial = await runScript(api, issueEvent("## 背景\nあり\n## 完了条件\nあり\n"));
+    const partial = await runScript(api, prEvent("## 概要\nあり\n## 変更内容\nあり\n"));
     assert.equal(partial.code, 1);
     assert.equal(api.writes().length, 2);
     assert.equal(api.writes()[1].method, "PATCH");
     assert.equal(api.writes()[1].path, "/repos/o/r/issues/comments/1000");
     assert.equal(api.comments.length, 1);
-    assert.ok(!api.comments[0].body.includes("完了条件"));
+    assert.ok(!api.comments[0].body.includes("変更内容"));
 
     // 全部そろった → 同じコメントを OK に更新、exit 0
-    const good = await runScript(api, issueEvent(GOOD_ISSUE));
+    const good = await runScript(api, prEvent(GOOD_PR));
     assert.equal(good.code, 0, good.stderr);
     assert.equal(api.writes().length, 3);
     assert.equal(api.writes()[2].method, "PATCH");
@@ -391,7 +325,7 @@ test("実行: 足りない issue → コメントを 1 つ作って exit 1、直
     assert.equal(api.comments.length, 1);
 
     // OK のまま再実行 → 何も書かない
-    const goodAgain = await runScript(api, issueEvent(GOOD_ISSUE, { action: "edited" }));
+    const goodAgain = await runScript(api, { ...prEvent(GOOD_PR), action: "edited" });
     assert.equal(goodAgain.code, 0);
     assert.equal(api.writes().length, 3);
   } finally {
@@ -399,10 +333,9 @@ test("実行: 足りない issue → コメントを 1 つ作って exit 1、直
   }
 });
 
-test("実行: 最初からそろっている issue / PR は何も書かず exit 0", async () => {
+test("実行: 最初からそろっている PR は何も書かず exit 0", async () => {
   const api = await startFakeApi();
   try {
-    assert.equal((await runScript(api, issueEvent(GOOD_ISSUE))).code, 0);
     assert.equal((await runScript(api, prEvent(GOOD_PR))).code, 0);
     assert.equal(api.writes().length, 0);
   } finally {
@@ -426,20 +359,12 @@ test("実行: PR の関連Issue に番号が無い → 赤、Refs を足すと�
   }
 });
 
-test("実行: bot・下書き PR・アラート系ラベルの issue は何も書かず exit 0（目印コメントを探すだけ）", async () => {
+test("実行: 下書き PR は何も書かず exit 0（目印コメントを探すだけ）", async () => {
   const api = await startFakeApi();
   try {
-    const badBody = "何も書いていない";
-    const cases = [
-      prEvent(badBody, { draft: true }),
-      issueEvent(badBody, { labels: [{ name: "alert" }] }),
-      { action: "opened", issue: { number: 9, body: badBody, user: human, labels: [], pull_request: {} } },
-    ];
-    for (const event of cases) {
-      const r = await runScript(api, event);
-      assert.equal(r.code, 0, r.stderr);
-      assert.match(r.stdout, /skip/);
-    }
+    const r = await runScript(api, prEvent("何も書いていない", { draft: true }));
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /skip/);
     assert.equal(api.writes().length, 0);
     assert.ok(api.requests.every((q) => q.method === "GET"));
   } finally {
@@ -447,12 +372,11 @@ test("実行: bot・下書き PR・アラート系ラベルの issue は何も�
   }
 });
 
-test("実行: bot が作った issue / PR は API を 1 回も呼ばず exit 0（API が 500 を返す状態でも）", async () => {
+test("実行: bot が作った PR は API を 1 回も呼ばず exit 0（API が 500 を返す状態でも）", async () => {
   const api = await startFakeApi();
   try {
     api.failWith = 500;
     const cases = [
-      issueEvent("何も無い", { user: { login: "renovate[bot]", type: "Bot" } }),
       prEvent("何も無い", { user: { login: "dependabot[bot]", type: "Bot" } }),
       prEvent("何も無い", { user: { login: "someapp", type: "Bot" } }),
       prEvent("何も無い", { user: { login: "x[bot]", type: "User" } }),
@@ -472,7 +396,7 @@ test("実行: bot が作った issue / PR は API を 1 回も呼ばず exit 0�
   }
 });
 
-test("実行: 後から対象外になった（下書きに戻した・アラート系ラベルが付いた）物の赤いコメントは「対象外」に更新される", async () => {
+test("実行: 後から対象外になった（下書きに戻した）PR の赤いコメントは「対象外」に更新される", async () => {
   const api = await startFakeApi();
   try {
     assert.equal((await runScript(api, prEvent("書いていない"))).code, 1);
@@ -491,21 +415,6 @@ test("実行: 後から対象外になった（下書きに戻した・アラー
     assert.equal((await runScript(api, { ...prEvent("書いていない"), action: "ready_for_review" })).code, 1);
     assert.equal(api.comments.length, 1);
     assert.match(api.comments[0].body, /足りない項目があります/);
-  } finally {
-    await api.close();
-  }
-});
-
-test("実行: アラート系ラベルが付いた issue の赤いコメントも「対象外」に更新される", async () => {
-  const api = await startFakeApi();
-  try {
-    assert.equal((await runScript(api, issueEvent("何も無い"))).code, 1);
-    // labeled は今の issue（本文とラベル）を API で読み直して判定する
-    api.issue = { number: 7, body: "何も無い", user: human, labels: [{ name: "Alert" }] };
-    const labeled = await runScript(api, { ...issueEvent("何も無い", { labels: [{ name: "Alert" }] }), action: "labeled" });
-    assert.equal(labeled.code, 0, labeled.stderr);
-    assert.match(api.comments[0].body, /対象外になったので検査しません/);
-    assert.equal(api.comments.length, 1);
   } finally {
     await api.close();
   }
@@ -530,7 +439,7 @@ test("実行: 目印だけ真似た他人のコメントは更新せず、2 ペ�
     { user: { login: COMMENT_AUTHOR }, body: `${MARKER}\n古い内容` },
   ]);
   try {
-    const r = await runScript(api, issueEvent("## 背景\nあり\n"));
+    const r = await runScript(api, prEvent("## 概要\nあり\n"));
     assert.equal(r.code, 1, r.stderr);
     assert.equal(api.writes().length, 1);
     assert.equal(api.writes()[0].method, "PATCH");
@@ -546,11 +455,11 @@ test("実行: API 失敗・トークン無し・イベント無しは exit 2（�
   const api = await startFakeApi();
   try {
     api.failWith = 500;
-    const failed = await runScript(api, issueEvent("## 背景\nあり\n"));
+    const failed = await runScript(api, prEvent("## 概要\nあり\n"));
     assert.equal(failed.code, 2);
     assert.match(failed.stderr, /HTTP 500/);
     api.failWith = null;
-    assert.equal((await runScript(api, issueEvent(GOOD_ISSUE), { GITHUB_TOKEN: undefined })).code, 2);
+    assert.equal((await runScript(api, prEvent(GOOD_PR), { GITHUB_TOKEN: undefined })).code, 2);
     assert.equal((await runScript(api, { action: "opened" })).code, 2);
   } finally {
     await api.close();
@@ -609,112 +518,35 @@ test("既定の PR テンプレートは、書く前は赤・書くと緑", () =
   assert.equal(checkPr(filled.replace("- Closes #12\n- Refs: #3", "- Closes #\n- Refs:")).ok, false);
 });
 
-// GitHub の issue フォームは、各欄を「### ラベル」＋入力値の形で本文にする。
-const form = (...fields) => fields.map(([label, value]) => `### ${label}\n\n${value}`).join("\n\n");
-const DONE_DEFAULT =
-  "> [!TIP]\n> ここが合否のラインです。「動くこと」やなく「何がどうなっとれば終わりか」を書いてください。\n\n- [ ]";
-
-test("既定の issue フォームの見出しは別名として通る（背景・次にやること・完了条件）", () => {
-  const bug = form(
-    ["なぜ直したいか（必須）", "注文履歴が開けん。"],
-    [
-      "何が起きたか（必須）",
-      "- 本当はこうなってほしい：開く\n- 実際はこうなった：開かん\n- どうしたら同じことが起きるか：履歴を押す",
-    ],
-    ["どうなったら終わりか（必須）", DONE_DEFAULT.replace("- [ ]", "- [ ] 履歴が開く")],
-  );
-  const r = checkIssue(bug);
-  // 既定の様式に無い欄は課題の指定どおり必須のまま
-  assert.deepEqual(r.missing, ["今どこまで", "次にやること", "誰の判断待ち"]);
-  assert.deepEqual(r.empty, []);
-
-  const todo = form(["何をしてほしいか（必須）", "期限を調べる。"], ["どうなったら終わりか（必須）", "- [ ] 日付が書いてある"]);
-  assert.deepEqual(checkIssue(todo).missing, ["背景", "今どこまで", "誰の判断待ち"]);
-  assert.equal(checkIssue(form(["なぜ欲しいか（必須）", "手作業がつらい"])).missing.includes("背景"), false);
-  assert.equal(checkIssue("## やること\n- a\n").missing.includes("次にやること"), false);
-  assert.equal(checkIssue("## 完成の定義\n- a\n").missing.includes("完了条件"), false);
-  assert.equal(checkIssue("## 背景・目的\na\n").missing.includes("背景"), false);
-});
-
-test("既定フォームを書き換えずに出した欄（案内の囲み・- [ ] だけ・ラベルだけ）は未記入", () => {
-  const body = form(
-    ["なぜ直したいか（必須）", "困っとる。"],
-    ["何が起きたか（必須）", "- 本当はこうなってほしい：\n- 実際はこうなった：\n- どうしたら同じことが起きるか："],
-    ["どうなったら終わりか（必須）", DONE_DEFAULT],
-  );
-  const r = checkIssue(body);
-  assert.deepEqual(r.empty, ["完了条件"]);
-  assert.equal(r.missing.includes("背景"), false);
-  const onlyLabels = form(["何が起きたか（必須）", "- 本当はこうなってほしい：\n- 実際はこうなった："]);
-  assert.deepEqual(checkIssue(onlyLabels).empty, ["背景"]);
+test("テンプレートを書き換えずに出した欄（案内の囲み・- [ ] だけ・ラベルだけ）は未記入", () => {
+  const guide = "> [!TIP]\n> ここは案内文です。\n\n- [ ]";
+  const labels = "- 本当はこうなってほしい：\n- 実際はこうなった：\n- どうしたら同じことが起きるか：";
+  assert.deepEqual(checkPr(`## 概要\n${labels}\n## 変更内容\n${guide}\n${REF}`).empty, ["概要", "変更内容"]);
   assert.equal(hasContent("> [!TIP]\n> 案内\n\n- [ ] 書いた"), true);
   assert.equal(hasContent("> 引用だけ"), true);
 });
 
-test("既定に無い「今どこまで」「誰の判断待ち」は、他の見出しでは通さない", () => {
-  for (const heading of ["何が起きたか", "手がかり", "その他", "どれくらい困っとるか"]) {
-    const r = checkIssue(`## ${heading}\nあり\n`);
-    assert.ok(r.missing.includes("今どこまで"), heading);
-    assert.ok(r.missing.includes("誰の判断待ち"), heading);
-  }
-});
-
-test("対象外: 既定の SBI フォーム（メモ（任意）が空）と、本文が空のサブ issue だけ", () => {
-  const user = { login: "kouiso", type: "User" };
-  const parent = "https://api.github.com/repos/o/r/issues/1";
-  for (const body of [
-    "### メモ（任意）\n\n_No response_",
-    "### メモ（任意）\n\n",
-    "## メモ（任意）\n\n_No response_\n", // fix-issue-headings で書き換わった後
-    "### メモ（任意）\r\n\r\n_No response_\r\n",
-    "### メモ（任意）\n<!-- 書きたいこと -->",
-  ]) {
-    assert.ok(shouldSkip("issue", { user, body }), body);
-  }
-  assert.ok(shouldSkip("issue", { user, body: "", parent_issue_url: parent }));
-  assert.ok(shouldSkip("issue", { user, body: null, parent_issue_url: parent }));
-  // メモに中身がある・見出しが完全一致でない・前置きや他の見出しがある・空の本文（サブ issue でない）は検査する
-  for (const body of [
-    "### メモ（任意）\n\n子の作業メモ",
-    "### メモ\n\n_No response_",
-    "### メモ（任意）の続き\n\n_No response_",
-    "前置き\n### メモ（任意）\n_No response_",
-    "### メモ（任意）\n_No response_\n### 背景\ny",
-    "### メモ（任意）\n_No response_\n### メモ（任意）\n_No response_",
-    "",
-  ]) {
-    assert.equal(shouldSkip("issue", { user, body }), null, body);
-  }
-  // サブ issue でも本文に何か書いてあれば検査する（parent_issue_url だけでは外さない）
-  assert.equal(shouldSkip("issue", { user, body: "背景だけ書いた", parent_issue_url: parent }), null);
-  assert.equal(shouldSkip("pr", { user, body: "### メモ（任意）\n" }), null);
-});
-
 // ---------- 別エージェントのレビュー指摘（1〜10）に対応するテスト ----------
 
-const FULL_ISSUE_TAIL = "## 次にやること\nx\n## 誰の判断待ち\nx\n## 完了条件\nx";
-
 test("レビュー1: フェンスの外の HTML コメントの中の見出しは見出しにしない（未記入が緑にならない）", () => {
-  const body = `## 背景\n<!--\n## 今どこまで の例\n- x\n-->\n${FULL_ISSUE_TAIL}`;
-  const r = checkIssue(body);
+  const r = checkPr(`## 概要\n<!--\n## 変更内容 の例\n- x\n-->\n${REF}`);
   assert.equal(r.ok, false);
-  assert.deepEqual(r.missing, ["今どこまで"]);
+  assert.deepEqual(r.missing, ["変更内容"]);
   // 本文ぜんぶがコメント
-  const all = checkIssue(`<!--\n${GOOD_ISSUE}\n-->`);
+  const all = checkPr(`<!--\n${GOOD_PR}\n-->`);
   assert.equal(all.ok, false);
-  assert.equal(all.missing.length, 5);
+  assert.deepEqual(all.missing, ALL);
   // 閉じていないコメントは本文の終わりまで
-  const open = checkIssue(`## 背景\nあり\n<!--\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`);
+  const open = checkPr(`## 概要\nあり\n<!--\n${TAIL}`);
   assert.equal(open.ok, false);
-  assert.ok(open.missing.includes("今どこまで"));
-  assert.ok(open.missing.includes("完了条件"));
+  assert.deepEqual(open.missing, ["変更内容", "関連Issue"]);
   // 1 行のコメント、行の途中から始まるコメント、同じ行で閉じて続く見出し
-  assert.deepEqual(checkIssue(`<!-- ## 背景 -->\n${FULL_ISSUE_TAIL}`).missing, ["背景", "今どこまで"]);
-  assert.ok(checkIssue(`## 背景\nあり <!--\n## 今どこまで\n-->\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`).ok);
+  assert.deepEqual(checkPr(`<!-- ## 概要 -->\n${REF}`).missing, ["概要", "変更内容"]);
+  assert.ok(checkPr(`## 概要\nあり <!--\n## 変更内容\n-->\n${TAIL}`).ok);
   // フェンス（コードブロック）の中の <!-- はコメントを始めない
-  const fenced = checkIssue(`## 背景\n\`\`\`\n<!--\n\`\`\`\nあり\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`);
+  const fenced = checkPr(`## 概要\n\`\`\`\n<!--\n\`\`\`\nあり\n${TAIL}`);
   assert.equal(fenced.ok, true);
-  // PR 版
+  // コメントの中の番号は関連Issue に数えない
   const pr = checkPr("## 関連 Issue\n<!--\n## 概要 の例\nRefs #1\n-->\n## やったこと\n-");
   assert.deepEqual(pr.missing, ["概要"]);
   assert.deepEqual(pr.empty, ["変更内容", "関連Issue"]);
@@ -722,39 +554,37 @@ test("レビュー1: フェンスの外の HTML コメントの中の見出し�
 });
 
 test("レビュー2: 節は別の必須見出し（別名を含む）で切れる", () => {
-  const r = checkIssue(`# 背景\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`);
-  assert.deepEqual(r.empty, ["背景"]);
-  const alias = checkIssue(`## 背景\n### どうなったら終わりか\nx\n## 今どこまで\nx\n## 次にやること\nx\n## 誰の判断待ち\nx`);
-  assert.deepEqual(alias.empty, ["背景"]);
+  assert.deepEqual(checkPr(`# 概要\n## 変更内容\nx\n${REF}`).empty, ["概要"]);
+  const alias = checkPr(`## 概要\n### やったこと\nx\n${REF}`);
+  assert.deepEqual(alias.empty, ["概要"]);
   assert.equal(alias.missing.length, 0);
-  const pr = checkPr("# 概要\n## やったこと\nx\n## 関連Issue\nRefs #1");
-  assert.deepEqual(pr.empty, ["概要"]);
   // 必須でない深い見出しは、これまでどおり親の節の中身になる
   assert.equal(checkPr("# 概要\n## 補足\nx\n# 変更内容\nx\n# 関連Issue\nRefs #1").ok, true);
+  assert.equal(checkPr("## 概要\n### 補足\nx\n## 変更内容\nx\n## 関連Issue\nRefs #1").ok, true);
 });
 
 test("レビュー3: フェンスは開いた長さを覚え、閉じは同じ文字・同じ長さ以上・情報文字列なし・字下げ3以下", () => {
-  const tail = "## 今どこまで\nx\n" + FULL_ISSUE_TAIL;
-  const missingNow = (body) => checkIssue(body).missing.includes("今どこまで");
+  const tail = TAIL;
+  const missingNow = (body) => checkPr(body).missing.includes("変更内容");
   // 4 本で開けたら 3 本では閉じない
-  assert.ok(missingNow(`## 背景\n\`\`\`\`\n\`\`\`\n${tail}\n\`\`\`\`\n`));
+  assert.ok(missingNow(`## 概要\n\`\`\`\`\n\`\`\`\n${tail}\n\`\`\`\`\n`));
   // 情報文字列つきでは閉じない
-  assert.ok(missingNow(`## 背景\n\`\`\`\n\`\`\`js\n${tail}\n\`\`\`\n`));
+  assert.ok(missingNow(`## 概要\n\`\`\`\n\`\`\`js\n${tail}\n\`\`\`\n`));
   // 別の文字では閉じない
-  assert.ok(missingNow(`## 背景\n~~~\n\`\`\`\n${tail}\n~~~\n`));
-  assert.ok(missingNow(`## 背景\n\`\`\`\n~~~\n${tail}\n\`\`\`\n`));
+  assert.ok(missingNow(`## 概要\n~~~\n\`\`\`\n${tail}\n~~~\n`));
+  assert.ok(missingNow(`## 概要\n\`\`\`\n~~~\n${tail}\n\`\`\`\n`));
   // 字下げ 4 以上では閉じない・開かない
-  assert.ok(missingNow(`## 背景\n\`\`\`\n    \`\`\`\n${tail}\n\`\`\`\n`));
-  assert.equal(missingNow(`## 背景\n    \`\`\`\n${tail}\n`), false);
+  assert.ok(missingNow(`## 概要\n\`\`\`\n    \`\`\`\n${tail}\n\`\`\`\n`));
+  assert.equal(missingNow(`## 概要\n    \`\`\`\n${tail}\n`), false);
   // 正しく閉じれば、その後ろの見出しは本物（長い閉じ・字下げ 3 までは閉じる）
-  assert.equal(missingNow(`## 背景\n\`\`\`\n\`\`\`\`\n${tail}`), false);
-  assert.equal(missingNow(`## 背景\n\`\`\`\n   \`\`\`  \n${tail}`), false);
-  assert.equal(missingNow(`## 背景\n~~~~\ncode\n~~~~~\n${tail}`), false);
+  assert.equal(missingNow(`## 概要\n\`\`\`\n\`\`\`\`\n${tail}`), false);
+  assert.equal(missingNow(`## 概要\n\`\`\`\n   \`\`\`  \n${tail}`), false);
+  assert.equal(missingNow(`## 概要\n~~~~\ncode\n~~~~~\n${tail}`), false);
   // 閉じないフェンスは本文の終わりまで
-  assert.ok(missingNow(`## 背景\n\`\`\`\n${tail}`));
+  assert.ok(missingNow(`## 概要\n\`\`\`\n${tail}`));
   // 空のコードブロックだけの節は未記入
-  assert.deepEqual(checkIssue(`## 背景\n\`\`\`\n\`\`\`\n${"## 今どこまで\nx\n" + FULL_ISSUE_TAIL}`).empty, ["背景"]);
-  assert.equal(checkIssue(`## 背景\n\`\`\`\nコード\n\`\`\`\n${tail}`).ok, true);
+  assert.deepEqual(checkPr(`## 概要\n\`\`\`\n\`\`\`\n${tail}`).empty, ["概要"]);
+  assert.equal(checkPr(`## 概要\n\`\`\`\nコード\n\`\`\`\n${tail}`).ok, true);
 });
 
 test("レビュー4: 区切り線・引用記号だけ・ゼロ幅文字・&nbsp;・<br>・「・」だけ・空の表は未記入", () => {
@@ -784,8 +614,7 @@ test("レビュー4: 区切り線・引用記号だけ・ゼロ幅文字・&nbsp
     "| :--- | ---: |",
   ]) {
     assert.equal(hasContent(blank), false, JSON.stringify(blank));
-    const issue = `## 背景\n${blank}\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`;
-    assert.deepEqual(checkIssue(issue).empty, ["背景"], JSON.stringify(blank));
+    assert.deepEqual(checkPr(`## 概要\n${blank}\n${TAIL}`).empty, ["概要"], JSON.stringify(blank));
   }
   for (const filled of ["| 項目 | 内容 |", "・書いた", "<br>x", "&nbsp;x", "> 引用した", "--- 注意", "-x"]) {
     assert.equal(hasContent(filled), true, filled);
@@ -793,20 +622,17 @@ test("レビュー4: 区切り線・引用記号だけ・ゼロ幅文字・&nbsp
 });
 
 test("レビュー5: 見出しの頭の番号・記号・【】・絵文字は落として一致を見る", () => {
-  const decorated = [
-    "## 1. 背景",
-    "## ① 今どこまで",
-    "## 【次にやること】",
-    "## 🎯 誰の判断待ち",
-    "## ❗️ 完了条件",
-  ];
-  const body = decorated.map((h) => `${h}\nx`).join("\n");
-  assert.deepEqual(checkIssue(body), { ok: true, missing: [], empty: [], invalid: [] });
-  const more = ["## 2) 背景", "## ・今どこまで", "## (3) 次にやること", "## 【誰の判断待ち】", "## ２．完了条件"];
-  assert.equal(checkIssue(more.map((h) => `${h}\nx`).join("\n")).ok, true);
-  assert.equal(checkPr("## 1. 概要\nx\n## ② やったこと\nx\n## 【関連 Issue】\nRefs #1").ok, true);
+  const decorate = (a, b, c) => `${a}\nx\n${b}\nx\n${c}\nRefs #1`;
+  for (const headings of [
+    ["## 1. 概要", "## ② やったこと", "## 【関連 Issue】"],
+    ["## ① 概要", "## 【変更内容】", "## 🎯 関連Issue"],
+    ["## ❗️ 概要", "## 2) 変更内容", "## ・関連Issue"],
+    ["## (3) 概要", "## ２．変更内容", "## 関連Issue"],
+  ]) {
+    assert.deepEqual(checkPr(decorate(...headings)), GREEN, headings.join(" "));
+  }
   // 頭ではなく途中にだけ語がある物は、これまでどおり一致しない
-  assert.deepEqual(checkIssue("## 2026年の背景\nx").missing.includes("背景"), true);
+  assert.deepEqual(checkPr("## 2026年の概要\nx").missing.includes("概要"), true);
 });
 
 test("レビュー6: Refs:#3（コロンの後に空白なし）も通る。キーワードと # の間が空なら通らない", () => {
@@ -819,219 +645,133 @@ test("レビュー6: Refs:#3（コロンの後に空白なし）も通る。キ�
   }
 });
 
-test("レビュー8: opened の issue は fix-issue-headings.yml と同じ書き換え後の本文で判定する", () => {
-  assert.equal(rewriteIssueHeadings("### a\n#### b\n##### c\n## d\n    ### e"), "## a\n### b\n##### c\n## d\n    ### e");
-  assert.equal(rewriteIssueHeadings(null), "");
-  // 書き換え後は ### が ## になるので、直前の節の子ではなく兄弟になる（書き換え前なら子で、緑になってしまう）
-  const raw = "## 次にやること\n### 手順\nx\n## 背景\nx\n## 今どこまで\nx\n## 誰の判断待ち\nx\n## 完了条件\nx";
-  assert.deepEqual(checkIssue(raw, { rewrite: true }).empty, ["次にやること"]);
-  // 書き換え前に ### だけで書かれた issue（フォームの出力）は、書き換え後と同じ結果になる
-  assert.deepEqual(checkIssue(raw, { rewrite: true }), checkIssue(rewriteIssueHeadings(raw)));
-  // PR 本文は書き換えない
-  assert.equal(checkPr("## 概要\n### 補足\nx\n## 変更内容\nx\n## 関連Issue\nRefs #1").ok, true);
-});
-
 test("レビュー10: CRLF 本文・全角英字の見出し", () => {
   const crlf = (s) => s.replace(/\n/g, "\r\n");
-  assert.deepEqual(checkIssue(crlf(GOOD_ISSUE)), { ok: true, missing: [], empty: [], invalid: [] });
-  assert.deepEqual(checkPr(crlf(GOOD_PR)), { ok: true, missing: [], empty: [], invalid: [] });
+  assert.deepEqual(checkPr(crlf(GOOD_PR)), GREEN);
   // CRLF のコメント・フェンス・未記入
-  const bad = crlf(`## 背景\n<!--\n## 今どこまで\n-->\n\`\`\`\n## 次にやること\n\`\`\`\n${FULL_ISSUE_TAIL.replace("## 次にやること\nx\n", "")}\n`);
-  assert.deepEqual(checkIssue(bad).missing, ["今どこまで", "次にやること"]);
-  assert.deepEqual(checkIssue(crlf("## 背景\n-\n")).empty, ["背景"]);
+  const bad = crlf(`## 概要\n<!--\n## 変更内容\n-->\n\`\`\`\n## 関連Issue\n\`\`\`\n`);
+  assert.deepEqual(checkPr(bad).missing, ["変更内容", "関連Issue"]);
+  assert.deepEqual(checkPr(crlf("## 概要\n-\n")).empty, ["概要"]);
   // 全角英字・全角空白・全角ハイフン
   assert.equal(checkPr("## 概要\nx\n## 変更内容\nx\n## 関連　Ｉｓｓｕｅ\nRefs #1").ok, true);
   assert.equal(checkPr("## 概要\nx\n## 変更内容\nx\n## ＩＳＳＵＥ 関連\nRefs #1").missing[0], "関連Issue");
   assert.equal(checkPr("## 概要\nx\n## 変更内容\nx\n## 関連ＩＳＳＵＥ\nＲｅｆｓ #1").ok, false);
 });
 
-test("実行: 目印コメントの更新は、書き換え前後・CRLF の本文でも同じ結果になる", async () => {
+test("実行: CRLF の本文でもコメントに本文の見出し行を写さない", async () => {
   const api = await startFakeApi();
   try {
-    const body = "## 背景\r\n<!--\r\n## 今どこまで\r\n-->\r\n";
-    const r = await runScript(api, issueEvent(body));
+    const body = "## 概要\r\n<!--\r\n## 変更内容\r\n-->\r\n";
+    const r = await runScript(api, prEvent(body));
     assert.equal(r.code, 1, r.stderr);
-    assert.match(api.comments[0].body, /今どこまで/);
-    assert.ok(!api.comments[0].body.includes("## 今どこまで\r"));
+    assert.match(api.comments[0].body, /変更内容/);
+    assert.ok(!api.comments[0].body.includes("## 変更内容\r"));
   } finally {
     await api.close();
   }
 });
 
-// ---------- 再レビュー（b33e083）の指摘 1〜4 に対応するテスト ----------
-
-const NESTED_BODY = `## 背景\n### 経緯\nx\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`;
-const parentUrl = "https://api.github.com/repos/o/r/issues/1";
-
-test("再レビュー1: 見出しの繰り上げは opened のときだけ（edited で二重に繰り上げない）", () => {
-  // 正しく入れ子で書いた本文は、そのまま判定すれば緑
-  assert.deepEqual(checkIssue(NESTED_BODY), { ok: true, missing: [], empty: [], invalid: [] });
-  // opened のときは、fix-issue-headings.yml がこの本文を ### → ## に書き換えるのと同じ結果（背景が空）
-  assert.deepEqual(checkIssue(NESTED_BODY, { rewrite: true }).empty, ["背景"]);
-  // #### を含む原文は、opened なら ### に繰り上げた後で判定する（入れ子のまま緑）
-  const deep = NESTED_BODY.replace("### 経緯", "#### 経緯");
-  assert.equal(checkIssue(deep, { rewrite: true }).ok, true);
-  assert.equal(checkIssue(deep).ok, true);
-});
-
-test("実行: edited の issue は繰り上げず、opened の issue だけ繰り上げて判定する", async () => {
-  const api = await startFakeApi();
-  try {
-    // ## 背景 / ### 経緯 と正しく入れ子で書いて編集した → 緑（赤のまま直せない不具合の回帰）
-    const edited = await runScript(api, { ...issueEvent(NESTED_BODY), action: "edited" });
-    assert.equal(edited.code, 0, edited.stderr);
-    assert.equal(api.writes().length, 0);
-    // opened は、workflow が本文を書き換えた後の形で判定する → 背景が空で赤
-    const opened = await runScript(api, { ...issueEvent(NESTED_BODY), action: "opened" });
-    assert.equal(opened.code, 1, opened.stderr);
-    assert.match(api.comments[0].body, /背景/);
-    // 書き換え済みの本文（## 経緯）で edited が来ても赤のまま。本文を直せば緑に戻る
-    const rewritten = NESTED_BODY.replace("### 経緯", "## 経緯");
-    assert.equal((await runScript(api, { ...issueEvent(rewritten), action: "edited" })).code, 1);
-    const fixed = await runScript(api, { ...issueEvent(NESTED_BODY.replace("### 経緯", "#### 経緯")), action: "edited" });
-    assert.equal(fixed.code, 0, fixed.stderr);
-    assert.match(api.comments[0].body, /OK/);
-    // #### を含む原文の opened は、繰り上げた後も入れ子で緑
-    const deepOpened = await runScript(api, { ...issueEvent(NESTED_BODY.replace("### 経緯", "#### 経緯")), action: "opened" });
-    assert.equal(deepOpened.code, 0, deepOpened.stderr);
-  } finally {
-    await api.close();
-  }
-});
+// ---------- 再レビュー（b33e083）の指摘 2 に対応するテスト ----------
 
 test("再レビュー2: 閉じない <!-- は行頭の時だけ本文の終わりまで。行の途中・バッククォートの中は別", () => {
-  const tail = `## 今どこまで\nx\n${FULL_ISSUE_TAIL}`;
+  const tail = TAIL;
   // バッククォートで書いた <!-- は文字。見出しを失わない
-  const inline = checkIssue(`## 背景\nHTML コメント（\`<!--\`）だけの欄は未記入\n${tail}`);
-  assert.deepEqual(inline, { ok: true, missing: [], empty: [], invalid: [] });
-  assert.equal(checkIssue(`## 背景\n\`\`<!--\`\` と書く\n${tail}`).ok, true);
+  const inline = checkPr(`## 概要\nHTML コメント（\`<!--\`）だけの欄は未記入\n${tail}`);
+  assert.deepEqual(inline, GREEN);
+  assert.equal(checkPr(`## 概要\n\`\`<!--\`\` と書く\n${tail}`).ok, true);
   // 後ろに普通のコメント（--> がある）があっても、バッククォートの中の <!-- はそれと組にならない
-  const withLaterComment = `## 背景\nHTML コメント（\`<!--\`）の話\n${tail}\n<!-- 末尾の普通のコメント -->`;
-  assert.deepEqual(checkIssue(withLaterComment), { ok: true, missing: [], empty: [], invalid: [] });
-  assert.equal(checkIssue(`## 背景\n\`<!--\` と \`-->\` の話\n${tail}`).ok, true);
+  const withLaterComment = `## 概要\nHTML コメント（\`<!--\`）の話\n${tail}\n<!-- 末尾の普通のコメント -->`;
+  assert.deepEqual(checkPr(withLaterComment), GREEN);
+  assert.equal(checkPr(`## 概要\n\`<!--\` と \`-->\` の話\n${tail}`).ok, true);
   // 行の途中で始まり、本文のどこにも閉じが無い → ただの文字
-  assert.equal(checkIssue(`## 背景\n文の途中に <!-- がある\n${tail}`).ok, true);
+  assert.equal(checkPr(`## 概要\n文の途中に <!-- がある\n${tail}`).ok, true);
   // 字下げ 4 以上の行頭も、閉じが無ければただの文字
-  assert.equal(checkIssue(`## 背景\n    <!--\n${tail}`).ok, true);
+  assert.equal(checkPr(`## 概要\n    <!--\n${tail}`).ok, true);
   // 行の途中で始まり、同じ段落の後ろに --> がある → コメント（間の文は中身にしない）
-  assert.deepEqual(checkIssue(`## 背景\n- <!--\nx\n-->\n${tail}`).empty, ["背景"]);
-  assert.equal(checkIssue(`## 背景\nあり <!-- 注釈\n続き -->\n${tail}`).ok, true);
+  assert.deepEqual(checkPr(`## 概要\n- <!--\nx\n-->\n${tail}`).empty, ["概要"]);
+  assert.equal(checkPr(`## 概要\nあり <!-- 注釈\n続き -->\n${tail}`).ok, true);
   // 見出しの行をまたぐ <!-- は、行の途中で始まる限りコメントにしない（見出しを守る）
-  assert.equal(checkIssue(`## 背景\nあり <!--\n${tail}\n-->`).ok, true);
+  assert.equal(checkPr(`## 概要\nあり <!--\n${tail}\n-->`).ok, true);
   // 行頭（字下げ 3 まで）で始まり閉じが無い → 本文の終わりまでコメント
   for (const lead of ["<!--", "   <!--", "<!-- 始まり"]) {
-    const open = checkIssue(`## 背景\nあり\n${lead}\n${tail}`);
+    const open = checkPr(`## 概要\nあり\n${lead}\n${tail}`);
     assert.equal(open.ok, false, lead);
-    assert.ok(open.missing.includes("今どこまで"), lead);
+    assert.ok(open.missing.includes("変更内容"), lead);
   }
   // 同じ行で閉じるコメントは、前後の文字を残して取り除く
-  assert.deepEqual(checkIssue(`## 背景\n<!-- a --> x <!-- b -->\n${tail}`).empty, []);
-  assert.deepEqual(checkIssue(`## 背景\n<!-- a --> <!-- b -->\n${tail}`).empty, ["背景"]);
+  assert.deepEqual(checkPr(`## 概要\n<!-- a --> x <!-- b -->\n${tail}`).empty, []);
+  assert.deepEqual(checkPr(`## 概要\n<!-- a --> <!-- b -->\n${tail}`).empty, ["概要"]);
 });
 
-test("再レビュー3: 本文が空のサブ issue の「空」は、コメントを除いて空白か _No response_ だけの時に限る", () => {
-  const user = { login: "kouiso", type: "User" };
-  for (const body of ["", null, undefined, "  \n\t\n", "​\n", "<!-- メモ -->", "<!--\n複数行\n-->\n", "_No response_", "<!-- c -->\n_No response_\n"]) {
-    assert.ok(shouldSkip("issue", { user, body, parent_issue_url: parentUrl }), JSON.stringify(body));
-    assert.ok(isBlankBody(body), JSON.stringify(body));
-  }
-  // 5 見出しだけの本文・「-」だけ・見出し 1 つだけ・本文ありは検査する
-  const headingsOnly = "## 背景\n## 今どこまで\n## 次にやること\n## 誰の判断待ち\n## 完了条件\n";
-  for (const body of [headingsOnly, "-", "- [ ]", "## 背景\n", "背景だけ書いた", "---", "・"]) {
-    assert.equal(shouldSkip("issue", { user, body, parent_issue_url: parentUrl }), null, JSON.stringify(body));
-    assert.equal(isBlankBody(body), false, JSON.stringify(body));
-  }
-  assert.equal(checkIssue(headingsOnly).ok, false);
-  assert.equal(checkIssue(headingsOnly).empty.length, 5);
-  // サブ issue でなければ、空の本文でも検査する
-  assert.equal(shouldSkip("issue", { user, body: "" }), null);
-});
-
-test("実行: 5 見出しだけのサブ issue は赤、空本文のサブ issue は対象外", async () => {
-  const api = await startFakeApi();
-  try {
-    const headingsOnly = "## 背景\n## 今どこまで\n## 次にやること\n## 誰の判断待ち\n## 完了条件\n";
-    const red = await runScript(api, issueEvent(headingsOnly, { parent_issue_url: parentUrl }));
-    assert.equal(red.code, 1, red.stderr);
-    assert.equal(api.writes().length, 1);
-  } finally {
-    await api.close();
-  }
-  const api2 = await startFakeApi();
-  try {
-    const blank = await runScript(api2, issueEvent("<!-- 空 -->", { parent_issue_url: parentUrl }));
-    assert.equal(blank.code, 0, blank.stderr);
-    assert.match(blank.stdout, /サブ issue/);
-    assert.equal(api2.writes().length, 0);
-  } finally {
-    await api2.close();
-  }
-});
-
-// ---------- 再々レビュー（64d4178）の指摘 1〜2 に対応するテスト ----------
+// ---------- 再々レビュー（64d4178）の指摘 1 に対応するテスト ----------
 
 test("再々レビュー1: 文の途中の閉じない <!-- は、同じ段落に --> がある時だけコメント。フェンスの中の --> は数えない", () => {
-  const base = `## 背景\n記号 <!-- と\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`;
-  const green = { ok: true, missing: [], empty: [], invalid: [] };
-  assert.deepEqual(checkIssue(base), green);
+  const base = `## 概要\n記号 <!-- と\n${TAIL}`;
+  assert.deepEqual(checkPr(base), GREEN);
   // (a) 後ろの別の行に完結したコメント、(b) 後ろの文に --> 、(c) フェンスの中の -->
-  assert.deepEqual(checkIssue(`${base}\n<!-- メモ -->`), green);
-  assert.deepEqual(checkIssue(`${base}\n赤 --> 緑`), green);
-  assert.deepEqual(checkIssue(`${base}\n\`\`\`\na --> b\n\`\`\``), green);
+  assert.deepEqual(checkPr(`${base}\n<!-- メモ -->`), GREEN);
+  assert.deepEqual(checkPr(`${base}\n赤 --> 緑`), GREEN);
+  assert.deepEqual(checkPr(`${base}\n\`\`\`\na --> b\n\`\`\``), GREEN);
   // 空行で段落が切れたあとの --> も数えない
-  assert.deepEqual(checkIssue(`## 背景\n記号 <!-- と\n\n赤 --> 緑\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`), green);
-  // 空行の後ろの --> と組にすると「本文」が消えて背景が未記入になる。空行で切ることを縛る
-  assert.deepEqual(checkIssue(`## 背景\n- <!-- a\n\n本文\n-->\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`), green);
+  assert.deepEqual(checkPr(`## 概要\n記号 <!-- と\n\n赤 --> 緑\n${TAIL}`), GREEN);
+  // 空行の後ろの --> と組にすると「本文」が消えて概要が未記入になる。空行で切ることを縛る
+  assert.deepEqual(checkPr(`## 概要\n- <!-- a\n\n本文\n-->\n${TAIL}`), GREEN);
   // 同じ段落の中のフェンスの手前までしか見ない
-  assert.deepEqual(checkIssue(`## 背景\n記号 <!-- と\n\`\`\`\na --> b\n\`\`\`\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`), green);
+  assert.deepEqual(checkPr(`## 概要\n記号 <!-- と\n\`\`\`\na --> b\n\`\`\`\n${TAIL}`), GREEN);
   // 同じ段落に --> があれば、コメントとして中身から除く
-  assert.deepEqual(checkIssue(`## 背景\n- <!--\nx\n赤\n-->\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`).empty, ["背景"]);
+  assert.deepEqual(checkPr(`## 概要\n- <!--\nx\n赤\n-->\n${TAIL}`).empty, ["概要"]);
   // 行頭で始まる閉じないコメントは、これまでどおり本文の終わりまで
-  assert.equal(checkIssue(`## 背景\nあり\n<!-- 始まり\n## 今どこまで\nx\n${FULL_ISSUE_TAIL}`).ok, false);
+  assert.equal(checkPr(`## 概要\nあり\n<!-- 始まり\n${TAIL}`).ok, false);
 });
 
-test("実行: labeled / unlabeled / reopened は payload でなく API の今の issue（本文・ラベル）で判定する", async () => {
+// ---------- issue は検査しない（アカウント既定の issue フォームで作る決まりのため） ----------
+
+// アカウント既定の ISSUE_TEMPLATE/{bug,feature,todo,sbi}.yml の textarea / dropdown / input の label。
+const DEFAULT_ISSUE_FORMS = {
+  bug: [
+    "なぜ直したいか（必須）",
+    "再現手順（必須）",
+    "現状（実際の動作）（必須）",
+    "期待動作（必須）",
+    "発生頻度（必須）",
+    "端末 / OS / ブラウザ / 影響範囲（必須）",
+    "スクリーンショット / GIF / 動画 / Figma（必須）",
+    "やり方の指定（任意・技術向け）",
+    "完成の定義（必須）",
+    "その他",
+  ],
+  feature: [
+    "なぜやるのか（必須）",
+    "スクリーンショット / GIF / 動画 / Figma",
+    "やり方の指定（任意・技術向け）",
+    "完成の定義（必須）",
+    "その他",
+  ],
+  todo: ["依頼内容（必須）", "背景（任意）", "完了の定義（必須）", "期限（任意）"],
+  sbi: ["メモ（任意）"],
+};
+
+test("実行: 既定の 4 フォームで作った issue は赤にならない（exit 0・API への要求 0 件）", async () => {
   const api = await startFakeApi();
   try {
-    // payload の本文は書き換え前の古い物（足りない）。API の今の本文はそろっている → 緑、書き込みなし
-    api.issue = { number: 7, body: GOOD_ISSUE, user: human, labels: [] };
-    const stale = "何も書いていない";
-    for (const action of ["labeled", "unlabeled", "reopened"]) {
-      const r = await runScript(api, { ...issueEvent(stale), action });
-      assert.equal(r.code, 0, `${action}: ${r.stderr}`);
+    for (const [name, labels] of Object.entries(DEFAULT_ISSUE_FORMS)) {
+      for (const value of ["書いた", "_No response_"]) {
+        const body = labels.map((label) => `### ${label}\n\n${value}\n\n`).join("");
+        for (const action of ["opened", "edited", "labeled", "unlabeled", "reopened"]) {
+          const r = await runScript(api, { ...issueEvent(body), action });
+          assert.equal(r.code, 0, `${name} ${action}: ${r.stdout}${r.stderr}`);
+          assert.equal(r.stdout.trim().split("\n").length, 1, `${name} ${action}`);
+        }
+      }
     }
-    assert.equal(api.writes().length, 0);
-    assert.equal(api.requests.filter((q) => q.method === "GET" && q.path === "/repos/o/r/issues/7").length, 3);
-
-    // 逆に、payload の本文はそろっていても API の今の本文が足りなければ赤
-    api.issue = { number: 7, body: "## 背景\nあり\n", user: human, labels: [] };
-    const bad = await runScript(api, { ...issueEvent(GOOD_ISSUE), action: "labeled" });
-    assert.equal(bad.code, 1, bad.stderr);
-    assert.equal(api.writes().length, 1);
-
-    // 見出しの書き換え後の本文（## 経緯）は書き換えずに判定する（opened のときだけ繰り上げる）
-    api.issue = { number: 7, body: NESTED_BODY.replace("### 経緯", "#### 経緯"), user: human, labels: [] };
-    const nested = await runScript(api, { ...issueEvent("古い"), action: "labeled" });
-    assert.equal(nested.code, 0, nested.stderr);
-    assert.match(api.comments[0].body, /OK/);
-
-    // API の今の issue を読めなければ exit 2
-    api.issue = null;
-    assert.equal((await runScript(api, { ...issueEvent(GOOD_ISSUE), action: "labeled" })).code, 2);
+    assert.equal(api.requests.length, 0);
   } finally {
     await api.close();
   }
 });
 
-test("実行: opened / edited / PR は payload の本文で判定し、issue の読み直しはしない", async () => {
-  const api = await startFakeApi();
-  try {
-    api.issue = { number: 7, body: "API の本文は見ない", user: human, labels: [] };
-    assert.equal((await runScript(api, { ...issueEvent(GOOD_ISSUE), action: "opened" })).code, 0);
-    assert.equal((await runScript(api, { ...issueEvent(GOOD_ISSUE), action: "edited" })).code, 0);
-    assert.equal((await runScript(api, { ...prEvent(GOOD_PR), action: "reopened" })).code, 0);
-    assert.ok(api.requests.every((q) => !/^\/repos\/o\/r\/issues\/\d+$/.test(q.path)));
-  } finally {
-    await api.close();
-  }
+test("workflow: issues では起動せず、issues: write を持たない", () => {
+  const yml = readFileSync(join(root, ".github/workflows/issue-pr-format-check.yml"), "utf8");
+  assert.doesNotMatch(yml, /^\s+issues:/m);
+  assert.doesNotMatch(yml, /issue-check|github\.event\.issue/);
 });

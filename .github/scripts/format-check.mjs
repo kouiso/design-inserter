@@ -1,5 +1,7 @@
-// issue と PR の「書き方」を文字の規則だけで検査する（AI・外部サービス・依存なし）。
-// 純関数（checkIssue / checkPr / shouldSkip / buildComment）と、
+// PR の本文の「書き方」を文字の規則だけで検査する（AI・外部サービス・依存なし）。
+// issue は検査しない。なぜ: issue はアカウント既定のフォーム（既定の .github リポジトリ）で作る決まりで、
+// フォームに無い欄を必須にすると決まりどおりに作った issue が赤になる。
+// 純関数（checkPr / shouldSkip / buildComment）と、
 // イベント JSON を読んで GitHub API にコメントを書く main を分けている。
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -9,30 +11,8 @@ export const MARKER = "<!-- format-check -->";
 // GITHUB_TOKEN で書いたコメントの作者。他人が目印だけ真似て書いても更新対象にしない。
 export const COMMENT_AUTHOR = "github-actions[bot]";
 
-// 機械が自動で作る issue に付くラベル（小文字で比較）。
-// なぜ: このリポで issue を自動作成する workflow は無く（ci-failure-notify は Slack 通知のみ、
-// devin-slack-trigger はラベルを読むだけ）、renovate の Dependency Dashboard は bot 作成として別途除外される。
-// 外部のアラート系ツールが付ける一般的な名前を先回りで入れてある。
-export const AUTOMATED_ISSUE_LABELS = [
-  "alert",
-  "alerts",
-  "automated",
-  "auto-generated",
-  "ci-failure",
-  "monitoring",
-];
-
 // 見出し名 → 受け入れる見出しの頭（番号・記号・空白を落として小文字化した形で前方一致）。
-// 先頭が正式名、2つ目以降は別名。別名はアカウント既定の様式
-// （kouiso/.github の ISSUE_TEMPLATE/*.yml と pull_request_template.md）の見出し。
-// 既定の様式に「今どこまで」「誰の判断待ち」に当たる欄は無い。課題の指定どおり別名を作らず必須のままにする。
-export const ISSUE_SECTIONS = [
-  { name: "背景", prefixes: ["背景", "なぜ直したいか", "なぜ欲しいか", "何が起きたか"] },
-  { name: "今どこまで", prefixes: ["今どこまで"] },
-  { name: "次にやること", prefixes: ["次にやること", "やること", "何をしてほしいか"] },
-  { name: "誰の判断待ち", prefixes: ["誰の判断待ち"] },
-  { name: "完了条件", prefixes: ["完了条件", "どうなったら終わりか", "完成の定義"] },
-];
+// 先頭が正式名、2つ目以降は別名。
 export const PR_SECTIONS = [
   { name: "概要", prefixes: ["概要"] },
   // アカウント既定の PR テンプレートでは「やったこと」が変更内容にあたる。
@@ -55,14 +35,6 @@ export function normalizeHeading(text) {
     .replace(/\s+/g, "")
     .replace(/^[\p{N}\p{P}\p{S}\p{Extended_Pictographic}‍️]+/u, "")
     .toLowerCase();
-}
-
-// fix-issue-headings.yml が opened のときに本文へかける書き換えと同じ。
-// 判定は書き換え後の本文で行い、workflow の実行順に左右されないようにする。
-export function rewriteIssueHeadings(body) {
-  return String(body ?? "")
-    .replace(/^### /gm, "## ")
-    .replace(/^#### /gm, "### ");
 }
 
 // インラインコード（`...`）。中の <!-- はコメントの始まりにしない。
@@ -136,7 +108,7 @@ function scan(body) {
 
 // 本文を見出し（# 〜 ####）で区切る。コードブロックとコメントの中の # は見出しにしない。
 // 節は「同じかより浅い見出し」か「別の必須見出し（別名を含む）」まで続く。
-function splitBody(body, definitions = []) {
+export function parseSections(body, definitions = []) {
   const { lines, fenced } = scan(body);
   const requiredPrefixes = definitions.flatMap((d) => d.prefixes.map(normalizeHeading));
   const isRequiredKey = (key) => requiredPrefixes.some((p) => key.startsWith(p));
@@ -146,8 +118,7 @@ function splitBody(body, definitions = []) {
     const m = line.match(/^ {0,3}(#{1,4})[ \t]+(.+?)[ \t]*#*[ \t]*$/);
     if (m) headings.push({ index, level: m[1].length, title: m[2], key: normalizeHeading(m[2]) });
   });
-  const preamble = lines.slice(0, headings.length ? headings[0].index : lines.length).join("\n");
-  const sections = headings.map((heading, i) => {
+  return headings.map((heading, i) => {
     let end = lines.length;
     for (let j = i + 1; j < headings.length; j += 1) {
       if (headings[j].level <= heading.level || isRequiredKey(headings[j].key)) {
@@ -161,10 +132,7 @@ function splitBody(body, definitions = []) {
       content: lines.slice(heading.index + 1, end).join("\n"),
     };
   });
-  return { preamble, sections };
 }
-
-export const parseSections = (body, definitions = []) => splitBody(body, definitions).sections;
 
 // 見出しだけ・「-」だけ・「- [ ]」だけ・HTML コメントだけ・空白だけなどは中身なし。
 // 「_No response_」は issue フォームが空欄に自動で入れる文字なので同じ扱い。
@@ -177,7 +145,7 @@ export function hasContent(content) {
       const line = raw
         .replace(/<br\s*\/?>|&nbsp;|&#0*160;|&#x0*a0;/gi, " ")
         .trim();
-      // 既定の issue フォームが初期値に入れる `> [!TIP]` の囲みは案内文なので中身にしない。
+      // 既定の PR テンプレートが初期値に入れる `> [!TIP]` の囲みは案内文なので中身にしない。
       if (/^>\s*\[!(?:note|tip|important|warning|caution)\]/i.test(line)) {
         inAlert = true;
         return false;
@@ -201,24 +169,6 @@ export function hasContent(content) {
       if (/^_?no response_?$/i.test(line)) return false;
       return true;
     });
-}
-
-// 既定の SBI フォームの形か。見出しが「メモ（任意）」に完全一致する 1 つだけで、前置きも中身も無い。
-export function isSbiBody(body) {
-  const { preamble, sections } = splitBody(body);
-  return (
-    sections.length === 1 &&
-    sections[0].key === normalizeHeading("メモ（任意）") &&
-    !hasContent(preamble) &&
-    !hasContent(sections[0].content)
-  );
-}
-
-// 本文が「空」か。HTML コメントを除いた後が、空白（ゼロ幅文字を含む）だけか `_No response_` だけのとき。
-// 見出しだけの本文や「-」だけの本文は空と見なさない（hasContent とは別の、より狭い判定）。
-export function isBlankBody(body) {
-  const text = scan(body).lines.join("\n").trim();
-  return text === "" || /^_?no response_?$/i.test(text);
 }
 
 function evaluate(body, definitions) {
@@ -253,9 +203,6 @@ function evaluate(body, definitions) {
   };
 }
 
-// opened のときだけ、fix-issue-headings.yml の書き換え後の本文で判定する（edited で二重に繰り上げない）。
-export const checkIssue = (body, { rewrite = false } = {}) =>
-  evaluate(rewrite ? rewriteIssueHeadings(body) : body, ISSUE_SECTIONS);
 export const checkPr = (body) => evaluate(body, PR_SECTIONS);
 
 export function isBot(user) {
@@ -264,44 +211,32 @@ export function isBot(user) {
 }
 
 // 対象外なら理由の文字列、対象なら null。
-export function shouldSkip(kind, item) {
-  if (isBot(item?.user)) return "bot が作成";
-  if (kind === "pr" && item?.draft === true) return "下書きの PR";
-  if (kind === "issue") {
-    // 既定の SBI フォーム（メモ（任意）が空）と、本文が空のサブ issue は書き方を問わない。
-    // サブ issue でも本文に何か書いてあれば検査する。
-    if (isSbiBody(item?.body)) return "SBI フォームの issue";
-    if (item?.parent_issue_url && isBlankBody(item?.body)) return "本文が空のサブ issue";
-    const names = (item?.labels ?? []).map((l) =>
-      String(typeof l === "string" ? l : (l?.name ?? "")).toLowerCase(),
-    );
-    const hit = names.find((n) => AUTOMATED_ISSUE_LABELS.includes(n));
-    if (hit) return `自動作成の issue（ラベル ${hit}）`;
-  }
+export function shouldSkip(pr) {
+  if (isBot(pr?.user)) return "bot が作成";
+  if (pr?.draft === true) return "下書きの PR";
   return null;
 }
 
 function describeSection(name) {
-  const def = [...ISSUE_SECTIONS, ...PR_SECTIONS].find((d) => d.name === name);
+  const def = PR_SECTIONS.find((d) => d.name === name);
   const others = (def?.prefixes ?? []).slice(1);
   return others.length > 0 ? `${name}（${others.map((o) => `「${o}」`).join("")}でも可）` : name;
 }
 
-// 後から対象外になった（下書きに戻した・アラート系ラベルが付いた）ときに、残っている目印コメントを置き換える文。
+// 後から対象外になった（下書きに戻した）ときに、残っている目印コメントを置き換える文。
 export function buildSkipComment() {
   return `${MARKER}\n## 書き方チェック: 対象外\n対象外になったので検査しません。\n`;
 }
 
 // コメントには見出し名と固定の案内だけを書く。本文の文字は一切引用しない。
-export function buildComment(kind, result) {
-  const label = kind === "pr" ? "PR" : "issue";
+export function buildComment(result) {
   if (result.ok) {
-    return `${MARKER}\n## 書き方チェック: OK\n${label}の書き方がそろっています。\n`;
+    return `${MARKER}\n## 書き方チェック: OK\nPRの書き方がそろっています。\n`;
   }
   const lines = [
     MARKER,
     "## 書き方チェック: 足りない項目があります",
-    `${label}の本文を次のとおり直してください。直すとこのコメントが自動で更新されます。`,
+    "PRの本文を次のとおり直してください。直すとこのコメントが自動で更新されます。",
     "",
   ];
   if (result.missing.length > 0) {
@@ -359,60 +294,47 @@ async function findMarkerComment(env, repo, number) {
   return null;
 }
 
-const REFETCH_ISSUE_ACTIONS = ["labeled", "unlabeled", "reopened"];
-
 // 戻り値は終了コード: 0 = 対象外 or そろっている、1 = 書き方が足りない、2 = 実行の失敗。
 export async function main(env = process.env, log = console) {
   try {
     if (!env.GITHUB_EVENT_PATH) throw new Error("GITHUB_EVENT_PATH がありません");
     if (!env.GITHUB_TOKEN) throw new Error("GITHUB_TOKEN がありません");
     const payload = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-    const isPr = Boolean(payload.pull_request);
-    const kind = isPr ? "pr" : "issue";
-    let item = isPr ? payload.pull_request : payload.issue;
-    if (!item) throw new Error("イベントに issue も pull_request もありません");
-    // issues イベントは PR では来ないが、念のため PR 由来の issue は見ない。
-    if (!isPr && item.pull_request) {
-      log.log("skip: PR 由来のイベント");
+    // issue は検査しない。API も呼ばず、何も書かずに終える。
+    if (!payload.pull_request && payload.issue) {
+      log.log("skip: issue は検査しない");
       return 0;
     }
+    const pr = payload.pull_request;
+    if (!pr) throw new Error("イベントに pull_request がありません");
     // bot が作った物には目印コメントが付くことが無いので、API を呼ばずに終える。
-    if (isBot(item.user)) {
+    if (isBot(pr.user)) {
       log.log("skip: bot が作成");
       return 0;
     }
     const repo = env.GITHUB_REPOSITORY || payload.repository?.full_name;
     if (!repo) throw new Error("GITHUB_REPOSITORY がありません");
 
-    // labeled / unlabeled / reopened の payload の本文は、ラベル付きで作った issue では
-    // fix-issue-headings.yml の書き換え前の古い物のことがある。今の本文とラベルを API で読み直して判定する。
-    if (!isPr && REFETCH_ISSUE_ACTIONS.includes(payload.action)) {
-      item = await request(env, "GET", `/repos/${repo}/issues/${item.number}`);
-    }
-
-    const existing = await findMarkerComment(env, repo, item.number);
+    const existing = await findMarkerComment(env, repo, pr.number);
     const update = (body) =>
       existing.body === body
         ? null
         : request(env, "PATCH", `/repos/${repo}/issues/comments/${existing.id}`, { body });
 
     // 後から対象外になった場合、前に書いた赤いコメントが残らないよう更新する。無ければ何も書かない。
-    const skipReason = shouldSkip(kind, item);
+    const skipReason = shouldSkip(pr);
     if (skipReason) {
       if (existing) await update(buildSkipComment());
       log.log(`skip: ${skipReason}`);
       return 0;
     }
 
-    // fix-issue-headings.yml は opened のときだけ見出しを繰り上げる。同じ書き換えは opened のときだけかける。
-    const result = isPr
-      ? checkPr(item.body)
-      : checkIssue(item.body, { rewrite: payload.action === "opened" });
-    const body = buildComment(kind, result);
+    const result = checkPr(pr.body);
+    const body = buildComment(result);
 
     if (!result.ok) {
       if (!existing) {
-        await request(env, "POST", `/repos/${repo}/issues/${item.number}/comments`, { body });
+        await request(env, "POST", `/repos/${repo}/issues/${pr.number}/comments`, { body });
       } else {
         await update(body);
       }
