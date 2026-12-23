@@ -42,6 +42,10 @@ jobs:
       - name: Issue/PR format check contracts
         run: node --test tests/format-check.test.mjs
 
+      # なぜ: 秘密検査の workflow の固定が緩んだのを、develop 向け PR でも見つける。
+      - name: Secret scan workflow contracts
+        run: node --test tests/secret-scan.test.mjs
+
       - name: PHP syntax check
         run: node .github/ci/run.mjs php-lint
 

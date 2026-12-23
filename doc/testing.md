@@ -15,6 +15,15 @@ pnpm run smoke:wp
 
 `pnpm run build` creates `dist/designinserter-<version>.zip` and verifies the archive before reporting success (cases DI-BLD-013 through DI-BLD-016, DI-BLD-019).
 
+## Secret scan
+
+`.github/workflows/trufflehog.yml` は PR と main への push の差分から鍵のような文字を探す（cases DI-OPS-015 から DI-OPS-017）。
+
+- 赤になったら、行を消すだけで終わらせず、その鍵を発行元で無効にして作り直す。commit の履歴には残る。
+- 本物でないと確かめた誤検知は、その行の末尾に `trufflehog:ignore` を書いて外す。検査は PR の commit を1つずつ見るので、後の commit で書き足したり行を消したりしても赤のまま。最初から書いた1つの commit として、新しい枝に作り直す。
+- merge commit の中（競合の解消など）で足した鍵は見つからない（TruffleHog の限界）。競合の解消では鍵を足さない。
+- 手元で実走する時は `TRUFFLEHOG_BIN=<v3.99.9 の絶対パス> node --test tests/secret-scan.test.mjs`。
+
 ## Build modes
 
 There are two build modes. They differ in what happens when the Template Party catalog is still git-crypt encrypted, and they never write to the same path.
