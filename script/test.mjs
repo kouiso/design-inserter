@@ -96,6 +96,7 @@ function testGitVisibility() {
     '.github/workflows/trufflehog.yml',
     '.github/scripts/format-check.mjs',
     '.github/workflows/issue-pr-format-check.yml',
+    '.github/workflows/pr-format-comment.yml',
     'script/test.mjs',
     'script/wp-smoke.mjs',
     'script/build-plugin-zip.mjs',
