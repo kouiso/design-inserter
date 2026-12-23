@@ -3,9 +3,16 @@ name: Public Content Check
 # なぜ: このリポは公開されている。issue・PR・コメントに秘密や個人情報を書いても気づける仕組みが無かった。
 # 本文は検査して知らせるだけで、自動編集・削除はしない。詳細は doc/public-content-check.md。
 #
+# PR 本文は pull_request の check-pr（読み取りだけ）が赤・緑を出し、コメントは pr-public-content-comment.yml が書く。
+# なぜ: 公開リポでは、base 側の権限で PR に反応する起動が GitHub に遮断されるため。
+#
+# 限界: PR の作者は PR の中で check-pr を書き換えて外せる（うっかりを知らせる検査で、悪意は止められない）。
+# 衝突中の PR では起動しない。
+#
 # 動き始める時期:
-# - issues / issue_comment / pull_request_target は、既定の枝（main）にある物だけが動く。
+# - issues / issue_comment は、既定の枝（main）にある物だけが動く。
 #   develop にマージしただけでは動かず、develop から main へのリリース後に効く。
+# - pull_request は、develop に入ると develop 向けの PR で赤・緑が出る（コメントは main に入ってから）。
 # - pull_request_review / pull_request_review_comment は、ワークフローの定義そのものが「PR 側の版」で動く。
 #   develop に入ると、develop 向けの PR で（main へのリリース前から）動き始める。
 #   フォークからの PR では、トークンは読み取り専用で、secret も渡されない（コメントは書けず、赤だけが残る）。
@@ -14,18 +21,17 @@ on:
     types: [opened, edited]
   issue_comment:
     types: [created, edited]
-  pull_request_target:
-    types: [opened, edited, reopened]
+  # synchronize: 衝突中の PR では起動しないので、解消した push で検査されるようにする。
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
   pull_request_review_comment:
     types: [created, edited]
   pull_request_review:
     types: [submitted, edited]
 
-# 外から来たコードを取り出して実行しないための最小権限。書き込みはコメントの作成・更新だけ。
+# なぜ: 書き込み権限はジョブごとに足す。PR 側のコードを動かすジョブに引き継がせない。
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
 
 # なぜ: 対象ごとに直列化して、同じ目印コメントを 2 つ作らない。別の対象は互いに待たせない。
 concurrency:
@@ -33,12 +39,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # PR 側の版のスクリプトと規則で動くので、トークンも secret も渡さず、API も呼ばない。
+  check-pr:
+    name: Check public content (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Setup Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Scan PR title and body
+        env:
+          CHECK_ONLY: "1"
+        run: node .github/scripts/public-content-check.mjs
+
   check:
     name: Check public content
     # 自分（github-actions[bot]）のコメントを検査すると、コメント更新が次の起動を呼んで止まらなくなる。
-    if: github.event.comment.user.login != 'github-actions[bot]' && github.event.review.user.login != 'github-actions[bot]'
+    if: github.event_name != 'pull_request' && github.event.comment.user.login != 'github-actions[bot]' && github.event.review.user.login != 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # 外から来たコードを取り出して実行しないための最小権限。書き込みはコメントの作成・更新だけ。
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
     steps:
       # 実行するスクリプトと規則は、常に既定の枝（main）の物を使う。ref を明示するのが要点:
       # pull_request_review / pull_request_review_comment の GITHUB_SHA は PR のマージコミットなので、

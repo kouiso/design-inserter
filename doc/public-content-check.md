@@ -3,18 +3,37 @@
 このリポは公開されている。issue・issue コメント・PR 本文・PR のレビューコメントとレビュー本文に、公開してはいけない内容が混ざっていないかを、作成時と編集時に検査する（#114 項目1）。
 
 - 検査するだけ。本文の自動編集・削除はしない。
-- 当たると検査が赤になり、目印つきのコメントを 1 つ作る。コメントに書くのは「規則名・行番号・件数」だけで、**当たった文字は書かない**（ログにも出さない）。
+- 当たると検査が赤になり、目印つきのコメントを 1 つ作る。PR 本文は、赤・緑を出す実行とコメントを書く実行が別（下の「PR 本文の流れ」）。コメントに書くのは「規則名・行番号・件数」だけで、**当たった文字は書かない**（ログにも出さない）。
 - 直して再検査で当たらなくなると、同じコメントが「OK」に更新される。
-- 使うのは `GITHUB_TOKEN` だけ（外部サービス・新しい認証情報は不要）。実行するスクリプトと規則ファイルは、**常に既定の枝（main）の物**を使う（checkout の `ref` に `github.event.repository.default_branch` を明示）。PR の head・merge は取り出さない。
+- 使う認証は `GITHUB_TOKEN` だけ（外部サービス・新しい認証情報は不要）。コメントを書く実行は、スクリプトと規則ファイルに**常に既定の枝（main）の物**を使う（checkout の `ref` に `github.event.repository.default_branch` を明示）。PR の head・merge は取り出さない。PR 本文の赤・緑を出すジョブだけは、PR 側の版を読み取り専用・secret なしで動かす。
 
 ## 構成
 
 | ファイル | 役割 |
 |---|---|
-| `.github/workflows/public-content-check.yml` | 起動条件。issues / issue_comment / pull_request_target / pull_request_review_comment / pull_request_review |
+| `.github/workflows/public-content-check.yml` | 起動条件。issues / issue_comment / pull_request / pull_request_review_comment / pull_request_review |
+| `.github/workflows/pr-public-content-comment.yml` | PR 本文の検査の後を受けて（`workflow_run`）コメントを書く中継 |
 | `.github/scripts/public-content-check.mjs` | 検査本体（依存なしの Node）。`scan(text, rules)` が純関数 |
 | `.github/public-content-rules.json` | 形の決まった汎用規則（公開してよい物だけ） |
 | `tests/public-content-check.test.mjs` | 単体テストと、ローカルの偽 GitHub API サーバーを使った実走テスト |
+
+## PR 本文の流れ
+
+2026-12-02 から、公開リポの `pull_request_target` は GitHub が既定で遮断する（[GitHub の告知](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)）。設定を緩めて戻さず、起動を 2 つに分ける。
+
+1. 判定: `public-content-check.yml` の `check-pr` ジョブ（`pull_request` の opened / edited / reopened / synchronize）。権限は `contents: read` だけ。トークンも secret も渡さず、`CHECK_ONLY=1` で API を呼ばず、イベントの JSON だけで赤・緑を出す。synchronize は、衝突中の PR では起動しないので、解消した push で検査するため。
+2. コメント: `pr-public-content-comment.yml`（`workflow_run`、完了のたび。結果では絞らない）。GitHub が payload に入れる head のリポ id と枝名で PR を API から引き直し、**今の**タイトルと本文を検査してコメントを作る・更新する。PR 側の出力や artifact は使わない。対象は、開いている PR と、閉じた後に更新された PR（実行の作成の 5 分前以降）。
+
+- 持ち主の追加規則（`PUBLIC_CONTENT_EXTRA_RULES`）は中継側にだけ渡す。**PR のチェック欄の赤は汎用規則だけ**で決まる。持ち主指定の語に当たったことは、中継側のコメントと、中継側の実行（Actions の一覧）の赤で分かる。
+- 中継の終了コード: 0 = 当たりなし・対象なし、1 = 当たりあり、2 = 実行の失敗（コメントを書けなかった場合を含む）。複数の PR があれば一番大きい値。
+- 「外の人に見せるもの」の区別は、API が返す PR の `author_association` で行う。無い・知らない値なら外の人として扱う。
+
+限界:
+
+- コメントは main に入ってから動く（`workflow_run` は既定の枝の定義だけが動く）。赤・緑は develop に入れば develop 向けの PR で動く。
+- PR の作者は、PR の中で判定側の workflow・スクリプト・規則を書き換えて赤を外せる。うっかりを知らせる検査で、悪意を止める物ではない（コメント側は既定の枝の定義なので書き換えられないが、判定側の workflow の名前を変えたり消したりすると起動しなくなる）。
+- 衝突中の PR では起動しない。
+- 初めて貢献する人のフォークからの PR は、リポの設定により、持ち主が実行を承認するまで動かないことがある。
 
 ## 初期の汎用規則
 
@@ -69,12 +88,14 @@
 
 ### 制約
 
+- PR 本文の赤・緑（`check-pr`）は汎用規則だけで決まる（上の「PR 本文の流れ」）。
 - フォークからの PR のレビューコメント・レビュー本文では、GitHub が読み取り専用のトークンにし、secret も渡さない。コメントは書けず（赤の結果だけが残る）、追加規則も効かず、汎用規則だけで検査する。
-- `pull_request_review` と `pull_request_review_comment` は、**ワークフローの定義そのものが PR 側の版**で動く（GitHub の仕様）。checkout で既定の枝のスクリプトを使うので、PR の中のスクリプトは動かないが、PR がワークフローの定義を書き換えれば、その PR 上のレビューの検査は外せる。issue・issue コメント・PR 本文の検査は、既定の枝の定義で動くので外せない。
+- `pull_request_review` と `pull_request_review_comment` は、**ワークフローの定義そのものが PR 側の版**で動く（GitHub の仕様）。checkout で既定の枝のスクリプトを使うので、PR の中のスクリプトは動かないが、PR がワークフローの定義を書き換えれば、その PR 上のレビューの検査は外せる。issue・issue コメントの検査と PR 本文へのコメントは、既定の枝の定義で動く。PR 本文の赤・緑は PR 側の版で動くので外せる。
 
 ## いつ効くか
 
-- `issues` / `issue_comment` / `pull_request_target`: **既定の枝（main）にある物だけ**が動く。develop にマージしただけでは動かず、develop から main へのリリース後に効き始める。
+- `issues` / `issue_comment` / `workflow_run`（PR 本文へのコメント）: **既定の枝（main）にある物だけ**が動く。develop にマージしただけでは動かず、develop から main へのリリース後に効き始める。
+- `pull_request`（PR 本文の赤・緑）: develop に入ると、develop 向けの PR で動き始める。
 - `pull_request_review` / `pull_request_review_comment`: 定義が PR 側の版になるので、develop に入ると、**develop 向けの PR で（main へのリリース前から）動き始める**。ただし実行するスクリプトは既定の枝（main）の物なので、main にスクリプトが入るまでは「既定の枝に無いので検査しません」と通知して成功で終わる（この 2 つのイベントだけ。ほかのイベントでスクリプトが無いのは異常なので `::error` を出して赤にする）。
 
 ## テストの流れ
@@ -82,4 +103,4 @@
 - `pnpm test`（`script/test.mjs` の `testPublicContentCheck`）。`task ci:fast` と `node .github/ci/run.mjs js|local` の `js-test` 経由でも流れる。
 - `.github/workflows/ci.yml` の `Public content check tests` ステップ（develop 向けの PR でも流れる）。
 - 単独: `node --test tests/public-content-check.test.mjs`
-- ワークフローの構文: `actionlint .github/workflows/public-content-check.yml`
+- ワークフローの構文: `actionlint .github/workflows/public-content-check.yml .github/workflows/pr-public-content-comment.yml`

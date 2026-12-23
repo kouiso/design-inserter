@@ -402,7 +402,13 @@ function apiClient({ apiUrl, token, fetchImpl = fetch }) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) throw new Error(`${method} ${path} -> HTTP ${res.status}`);
-    return res.status === 204 ? null : res.json();
+    if (res.status === 204) return null;
+    try {
+      return await res.json();
+    } catch {
+      // なぜ: JSON.parse のエラー文には応答の一部（本文や当たった文字）が入る。公開ログに出さない。
+      throw new Error(`${method} ${path} -> 応答が JSON として読めない`);
+    }
   }
   return { call };
 }
@@ -429,10 +435,106 @@ function describeFindingForLog(f) {
   return `${f.segment} / ${name} / ${f.lines.length} 行 / ${f.count} 件 (行 ${describeLines(f.lines)})`;
 }
 
+async function upsertComment(api, repo, target, findings, log) {
+  const existing = await findMarkerComment(api, repo, target.number, target.marker);
+  if (findings.length === 0 && !existing) return;
+  const body = buildComment({ marker: target.marker, kind: target.kind, url: target.url, findings });
+  if (!existing) {
+    await api.call("POST", `/repos/${repo}/issues/${target.number}/comments`, { body });
+    log("目印コメントを作成しました。");
+  } else if (existing.body !== body) {
+    await api.call("PATCH", `/repos/${repo}/issues/comments/${existing.id}`, { body });
+    log("目印コメントを更新しました。");
+  }
+}
+
+function inspect(target, compiled) {
+  const ownerIds = new Set(compiled.filter((rule) => rule.owner).map((rule) => rule.id));
+  return summarizeFindings(
+    target.segments.map((segment) => ({ segment: segment.name, hits: scan(segment.text, compiled) })),
+    ownerIds,
+    TRUSTED_ASSOCIATIONS.has(target.association),
+  );
+}
+
+// ---- workflow_run からの中継 ----
+
+// なぜ: 閉じた直後の本文編集を拾いつつ、昔に閉じた PR には触らないための余裕。
+const CLOSED_GRACE_MS = 5 * 60 * 1000;
+
+const isText = (value) => typeof value === "string" && value !== "";
+
+/**
+ * pull_request で動いた検査の後を受けて、PR を API で引き直し、今の本文を検査してコメントする。
+ * なぜ: PR 側で動く検査は、PR の中で書き換えられる。そこが作った値（出力・artifact）は受け取らず、
+ * GitHub が payload に入れる head のリポと枝だけで PR を特定する。
+ */
+async function relay({ env, event, compiled, log, fetchImpl }) {
+  const run = event?.workflow_run;
+  if (run?.head_repository === null) {
+    log("::notice title=公開内容チェック::head のリポジトリが無い（フォークが削除された）ので、コメントしません");
+    return 0;
+  }
+  const repo = env.GITHUB_REPOSITORY || event?.repository?.full_name;
+  const head = run?.head_repository;
+  const branch = run?.head_branch;
+  const createdAt = Date.parse(run?.created_at);
+  if (!isText(repo) || !Number.isInteger(head?.id) || !isText(head?.owner?.login) || !isText(branch) || Number.isNaN(createdAt)) {
+    log("::error title=公開内容チェック::workflow_run の payload から PR を特定できません");
+    return 2;
+  }
+
+  const api = apiClient({ apiUrl: env.GITHUB_API_URL || "https://api.github.com", token: env.GITHUB_TOKEN ?? "", fetchImpl });
+  let targets;
+  try {
+    const query = `state=all&sort=updated&direction=desc&per_page=100&head=${encodeURIComponent(`${head.owner.login}:${branch}`)}`;
+    const pulls = await api.call("GET", `/repos/${repo}/pulls?${query}`);
+    // なぜ: owner:branch だけでは、同じ持ち主の別リポの PR も返りうる。リポの id まで突き合わせる。
+    targets = pulls.filter(
+      (pr) =>
+        pr?.head?.repo?.id === head.id &&
+        pr.head.ref === branch &&
+        pr.base?.repo?.full_name === repo &&
+        (pr.state === "open" || Date.parse(pr.updated_at) >= createdAt - CLOSED_GRACE_MS),
+    );
+  } catch (error) {
+    log(`::error title=公開内容チェック::PR の一覧を取得できませんでした: ${sanitizeLog(error.message)}`);
+    return 2;
+  }
+  if (targets.length === 0) {
+    log("::notice title=公開内容チェック::対象の PR がありません");
+    return 0;
+  }
+
+  let worst = 0;
+  for (const pr of targets) {
+    if (!Number.isInteger(pr.number) || pr.number <= 0) {
+      log("::error title=公開内容チェック::PR の番号が正の整数ではありません");
+      worst = 2;
+      continue;
+    }
+    try {
+      const target = extractTarget("pull_request", { pull_request: pr });
+      const findings = inspect(target, compiled);
+      for (const f of findings) log(`当たり: PR #${pr.number} / ${describeFindingForLog(f)}`);
+      if (findings.length > 0) {
+        log(`::error title=公開内容チェック::PR #${pr.number} が ${findings.length} 件の規則に当たりました。`);
+        worst = Math.max(worst, 1);
+      }
+      await upsertComment(api, repo, target, findings, log);
+    } catch (error) {
+      // なぜ: この workflow の役目はコメントなので、書けなければ失敗にする。残りの PR は続ける。
+      log(`::error title=公開内容チェック::PR #${pr.number} のコメントを書けませんでした: ${sanitizeLog(error.message)}`);
+      worst = 2;
+    }
+  }
+  return worst;
+}
+
 // ---- 実行 ----
 
 /**
- * @returns {Promise<number>} 終了コード。0=問題なし、1=当たりあり、2=設定やイベントの不備
+ * @returns {Promise<number>} 終了コード。0=問題なし、1=当たりあり、2=設定やイベントの不備・中継の実行の失敗
  */
 export async function run({ env = process.env, log = console.log, fetchImpl } = {}) {
   let compiled;
@@ -459,6 +561,13 @@ export async function run({ env = process.env, log = console.log, fetchImpl } = 
   }
 
   const eventName = env.GITHUB_EVENT_NAME;
+  // なぜ: CHECK_ONLY は「コメントを読み書きしない」約束。コメントが役目の中継と組み合わせるのは設定の誤り。
+  const checkOnly = env.CHECK_ONLY === "1";
+  if (eventName === "workflow_run" && checkOnly) {
+    log("::error title=公開内容チェック::CHECK_ONLY は workflow_run では使えません");
+    return 2;
+  }
+  if (eventName === "workflow_run") return relay({ env, event, compiled, log, fetchImpl });
   let target;
   try {
     target = extractTarget(eventName, event);
@@ -475,34 +584,22 @@ export async function run({ env = process.env, log = console.log, fetchImpl } = 
     return 0;
   }
 
-  const ownerIds = new Set(compiled.filter((rule) => rule.owner).map((rule) => rule.id));
-  const trusted = TRUSTED_ASSOCIATIONS.has(target.association);
-  const findings = summarizeFindings(
-    target.segments.map((segment) => ({ segment: segment.name, hits: scan(segment.text, compiled) })),
-    ownerIds,
-    trusted,
-  );
+  // なぜ: pull_request の検査はトークンを持たない。コメントは workflow_run の中継が書く。
+  const findings = inspect(target, compiled);
   const failed = findings.length > 0;
   for (const f of findings) log(`当たり: ${describeFindingForLog(f)}`);
-  if (failed) log(`::error title=公開内容チェック::${findings.length} 件の規則に当たりました。詳細は ${target.kind} のコメントを見てください。`);
+  const where = checkOnly ? "この実行のログ" : `${target.kind} のコメント`;
+  if (failed) log(`::error title=公開内容チェック::${findings.length} 件の規則に当たりました。詳細は ${where}を見てください。`);
   else log("公開してはいけない内容は見つかりませんでした。");
+
+  if (checkOnly) return failed ? 1 : 0;
 
   // コメントの作成・更新。失敗しても検査の結果（終了コード）は変えない。
   // なぜ: フォークからのレビューコメントなど、書き込み権限が無い起動でも「赤」だけは確実に出す。
   try {
     const repo = env.GITHUB_REPOSITORY || event.repository?.full_name;
     const api = apiClient({ apiUrl: env.GITHUB_API_URL || "https://api.github.com", token: env.GITHUB_TOKEN ?? "", fetchImpl });
-    const existing = await findMarkerComment(api, repo, target.number, target.marker);
-    if (failed || existing) {
-      const body = buildComment({ marker: target.marker, kind: target.kind, url: target.url, findings });
-      if (!existing) {
-        await api.call("POST", `/repos/${repo}/issues/${target.number}/comments`, { body });
-        log("目印コメントを作成しました。");
-      } else if (existing.body !== body) {
-        await api.call("PATCH", `/repos/${repo}/issues/comments/${existing.id}`, { body });
-        log("目印コメントを更新しました。");
-      }
-    }
+    await upsertComment(api, repo, target, findings, log);
   } catch (error) {
     log(`::warning title=公開内容チェック::コメントを書けませんでした: ${sanitizeLog(error.message)}`);
   }

@@ -91,6 +91,8 @@ function testGitVisibility() {
     'tests/public-content-check.test.mjs',
     '.github/scripts/public-content-check.mjs',
     '.github/public-content-rules.json',
+    '.github/workflows/public-content-check.yml',
+    '.github/workflows/pr-public-content-comment.yml',
     'tests/format-check.test.mjs',
     'tests/secret-scan.test.mjs',
     '.github/workflows/trufflehog.yml',

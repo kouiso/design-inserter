@@ -1,0 +1,47 @@
+name: PR Public Content Comment
+
+# 公開内容チェック（pull_request）の後を受けて、PR に目印コメントを書く。詳細は doc/public-content-check.md。
+# なぜ別の workflow: pull_request の実行はフォークだと書き込めない。workflow_run は既定の枝の定義と
+# スクリプトで動くので、PR 側のコードを動かさずにコメントできる。そのため、main に入ってから動き始める。
+# なぜ PR の値を受け取らない: 検査側は PR の中で書き換えられるので、PR は payload の head から API で引き直す。
+on:
+  workflow_run:
+    workflows:
+      - "Public Content Check"
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  comment:
+    name: Comment public content result
+    # 結果では絞らない（直した時にコメントを OK へ更新するため）。
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # なぜ: 目印コメントを 2 つ作らないように直列化する。workflow 全体に置くと、issue などで起動して
+    # 飛ばされる実行が、同じ組の待ちを押し出しうるので、ジョブに置く。
+    concurrency:
+      group: public-content-pr-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout (default branch only)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Setup Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Scan current PR text and comment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 持ち主固有の語の規則。PR 側のジョブには渡せないので、ここでだけ効く。
+          PUBLIC_CONTENT_EXTRA_RULES: ${{ secrets.PUBLIC_CONTENT_EXTRA_RULES }}
+        run: node .github/scripts/public-content-check.mjs
