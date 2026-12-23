@@ -92,6 +92,8 @@ function testGitVisibility() {
     '.github/scripts/public-content-check.mjs',
     '.github/public-content-rules.json',
     'tests/format-check.test.mjs',
+    'tests/secret-scan.test.mjs',
+    '.github/workflows/trufflehog.yml',
     '.github/scripts/format-check.mjs',
     '.github/workflows/issue-pr-format-check.yml',
     'script/test.mjs',
@@ -526,6 +528,22 @@ function testFormatCheck() {
   }
 }
 
+// コードの秘密検査 (#114 項目4)。ここで走るのは workflow の形の契約で、実走は環境変数がある時だけ。
+function testSecretScan() {
+  const result = run('node', ['--test', 'tests/secret-scan.test.mjs']);
+  if (result.status === 0) {
+    // 実走していないのを「検証済み」と読まれないように、その1行はそのまま出す
+    for (const line of (result.stdout || '').split('\n')) {
+      if (line.includes('実走はしていない')) {
+        console.log(line.trimEnd());
+      }
+    }
+    pass('Secret scan workflow is pinned, unverified keys fail it, and permissions stay read-only');
+  } else {
+    fail(`Secret scan check failed\n${result.stdout || ''}${result.stderr || ''}`);
+  }
+}
+
 // 実データを見る側。ロック環境では skip せず「locked」と印字して通し、
 // 復号済み環境ではカタログ退行の検出器になる。
 function testTemplatePartyCatalogState() {
@@ -553,6 +571,7 @@ testReadyChecklistArtifactSelection();
 testBuildCatalogGuard();
 testPublicContentCheck();
 testFormatCheck();
+testSecretScan();
 testTemplatePartyCatalogState();
 
 if (failures > 0) {
