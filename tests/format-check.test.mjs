@@ -1049,12 +1049,22 @@ function formFields(yml) {
     .slice(1)
     .map((block) => ({
       type: block.match(/^\S+/)[0],
+      id: block.match(/^ {4}id: *(\S+)/m)?.[1],
       label: block.match(/^ {6}label: *(.+?) *$/m)?.[1].replace(/^(["'])(.*)\1$/, "$2"),
       required: block.match(/^ {6}required: *(\S+)/m)?.[1] === "true",
       hasValue: /^ {6}value:/m.test(block),
     }))
     .filter((f) => f.type !== "markdown");
 }
+
+// 画面に出る案内文（markdown ブロックの value）だけを読む。YAML のコメントは画面に出ないので数えない。
+const shownText = (yml) =>
+  yml
+    .split(/^ {2}- type: /m)
+    .slice(1)
+    .filter((block) => block.startsWith("markdown"))
+    .map((block) => block.match(/^ {6}value: \|\n((?: {8}.*\n|\n)+)/m)?.[1] ?? "")
+    .join("");
 
 // GitHub がフォームから作る本文。空の任意欄は _No response_ になる。
 const submit = (fields, values = {}) =>
@@ -1069,6 +1079,10 @@ test("フォーム task.yml: 5 欄が ISSUE_SECTIONS と同じ名前・順番で
   assert.deepEqual(fields.map((f) => f.label), [...SECTION_NAMES, "補足"]);
   assert.deepEqual(fields.map((f) => f.required), [true, true, true, true, true, false]);
   assert.ok(fields.every((f) => f.type === "textarea" && !f.hasValue));
+  // なぜ: id が重なると GitHub がフォームごと受け付けず、画面から issue を作れなくなる。
+  const ids = fields.map((f) => f.id);
+  assert.ok(ids.every(Boolean));
+  assert.equal(new Set(ids).size, ids.length);
 });
 
 test("フォーム task.yml: 埋めて出すと緑。欄を空・「-」にするとその見出しが赤、直すと緑", () => {
@@ -1089,10 +1103,18 @@ test("フォーム task.yml: 埋めて出すと緑。欄を空・「-」にす�
   assert.deepEqual(check({}).empty, SECTION_NAMES);
 });
 
+test("フォーム task.yml: 欄の頭の見出しは #### なら緑（案内文のとおり）", () => {
+  assert.ok(shownText(template("task.yml")).includes("`####`"));
+  const body = submit(formFields(template("task.yml")), { ...filledValues(), 背景: "#### 困っていること\n\n検索できない" });
+  assert.equal(checkIssue(body, { rewrite: true }).ok, true);
+  // 書き換え後の本文を編集した時（opened 以外）も同じ結果になる
+  assert.equal(checkIssue(rewriteIssueHeadings(body)).ok, true);
+});
+
 test("フォーム task.yml: 秘密を書かない注意書きがあり、ラベル・type は付けない", () => {
   const yml = template("task.yml");
   for (const word of ["公開リポ", "秘密の値", "個人のメール", "顧客名", "弱点の手順"]) {
-    assert.ok(yml.includes(word), word);
+    assert.ok(shownText(yml).includes(word), word);
   }
   assert.doesNotMatch(yml, /^(labels|type):/m);
 });
