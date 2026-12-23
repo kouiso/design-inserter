@@ -516,13 +516,13 @@ function testPublicContentCheck() {
   }
 }
 
-// PR の書き方チェック（.github/scripts/format-check.mjs）。偽の GitHub API を立てて実走させる。
+// issue / PR の書き方チェック（.github/scripts/format-check.mjs）。偽の GitHub API を立てて実走させる。
 function testFormatCheck() {
   const result = run('node', ['--test', 'tests/format-check.test.mjs']);
   if (result.status === 0) {
-    pass('PR format check goes red on missing sections and green once fixed');
+    pass('Issue / PR format check goes red on missing sections and green once fixed');
   } else {
-    fail(`PR format check failed\n${result.stdout || ''}${result.stderr || ''}`);
+    fail(`Issue / PR format check failed\n${result.stdout || ''}${result.stderr || ''}`);
   }
 }
 
