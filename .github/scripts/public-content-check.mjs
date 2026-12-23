@@ -561,6 +561,12 @@ export async function run({ env = process.env, log = console.log, fetchImpl } = 
   }
 
   const eventName = env.GITHUB_EVENT_NAME;
+  // なぜ: CHECK_ONLY は「コメントを読み書きしない」約束。コメントが役目の中継と組み合わせるのは設定の誤り。
+  const checkOnly = env.CHECK_ONLY === "1";
+  if (eventName === "workflow_run" && checkOnly) {
+    log("::error title=公開内容チェック::CHECK_ONLY は workflow_run では使えません");
+    return 2;
+  }
   if (eventName === "workflow_run") return relay({ env, event, compiled, log, fetchImpl });
   let target;
   try {
@@ -579,7 +585,6 @@ export async function run({ env = process.env, log = console.log, fetchImpl } = 
   }
 
   // なぜ: pull_request の検査はトークンを持たない。コメントは workflow_run の中継が書く。
-  const checkOnly = env.CHECK_ONLY === "1";
   const findings = inspect(target, compiled);
   const failed = findings.length > 0;
   for (const f of findings) log(`当たり: ${describeFindingForLog(f)}`);

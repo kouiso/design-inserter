@@ -1590,6 +1590,20 @@ test("ワークフロー: pull_request_target が無く、PR 側のジョブは�
   assert.match(jobBlock(w, "check"), /if: github\.event_name != 'pull_request' &&/);
   // top-level に書き込み権限を置くと、後で足すジョブが引き継ぐ。
   assert.match(w, /^permissions:\n {2}contents: read\n(?! {2})/m);
+  // top-level の env も全ジョブが引き継ぐ。ここに secret を置くと、PR 側のコードに届く。
+  const top = w.split(/^jobs:\n/m)[0];
+  assert.ok(!/^(env|defaults):|secrets|github\.token/m.test(top), top);
+});
+
+test("CHECK_ONLY: 中継の起動と組み合わせたら、API を呼ばずに失敗する", async () => {
+  const api = await startFakeGitHub();
+  try {
+    const r = await relay(api, { extraEnv: { CHECK_ONLY: "1" } });
+    assert.equal(r.code, 2, r.output);
+    assert.equal(api.state.requests.length, 0);
+  } finally {
+    await api.close();
+  }
 });
 
 test("ワークフロー: 中継は既定の枝だけを取り出し、PR の head・artifact を使わず、最小権限で直列化する", () => {
