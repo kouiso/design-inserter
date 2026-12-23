@@ -624,7 +624,7 @@ test("既定の issue フォームの見出しは別名として通る（背景�
     ["どうなったら終わりか（必須）", DONE_DEFAULT.replace("- [ ]", "- [ ] 履歴が開く")],
   );
   const r = checkIssue(bug);
-  // 既定の様式に無い欄は課題の指定どおり必須のまま
+  // 3 欄を足す前のフォームで作った issue は、課題の指定どおり足りないと知らせる
   assert.deepEqual(r.missing, ["今どこまで", "次にやること", "誰の判断待ち"]);
   assert.deepEqual(r.empty, []);
 
@@ -651,7 +651,74 @@ test("既定フォームを書き換えずに出した欄（案内の囲み・- 
   assert.equal(hasContent("> 引用だけ"), true);
 });
 
-test("既定に無い「今どこまで」「誰の判断待ち」は、他の見出しでは通さない", () => {
+// 既定のフォーム（3 欄を足した後）の label と必須の有無。欄の名前が変わったらここも直す。
+const DEFAULT_FORMS = {
+  bug: [
+    ["なぜ直したいか（必須）", true],
+    ["再現手順（必須）", true],
+    ["現状（実際の動作）（必須）", true],
+    ["期待動作（必須）", true],
+    ["発生頻度（必須）", true],
+    ["端末 / OS / ブラウザ / 影響範囲（必須）", true],
+    ["スクリーンショット / GIF / 動画 / Figma（必須）", true],
+    ["今どこまで（必須）", true],
+    ["次にやること（必須）", true],
+    ["誰の判断待ち（必須）", true],
+    ["やり方の指定（任意・技術向け）", false],
+    ["完成の定義（必須）", true],
+    ["その他", false],
+  ],
+  feature: [
+    ["なぜやるのか（必須）", true],
+    ["スクリーンショット / GIF / 動画 / Figma", false],
+    ["今どこまで（必須）", true],
+    ["次にやること（必須）", true],
+    ["誰の判断待ち（必須）", true],
+    ["やり方の指定（任意・技術向け）", false],
+    ["完成の定義（必須）", true],
+    ["その他", false],
+  ],
+  todo: [
+    ["依頼内容（必須）", true],
+    ["背景（任意）", false],
+    ["今どこまで（必須）", true],
+    ["次にやること（必須）", true],
+    ["誰の判断待ち（必須）", true],
+    ["完了の定義（必須）", true],
+    ["期限（任意）", false],
+  ],
+};
+// GitHub がフォームから作る本文。必須欄だけ埋め、空の任意欄は _No response_ になる。
+const submitDefault = (name, { drop, blank } = {}) =>
+  DEFAULT_FORMS[name]
+    .filter(([label]) => label !== drop)
+    .map(([label, required]) => `### ${label}\n\n${required && label !== blank ? "書いた内容" : "_No response_"}\n\n`)
+    .join("");
+// 各フォームで 5 見出しにあたる欄（ISSUE_SECTIONS の順）
+const DEFAULT_REQUIRED = {
+  bug: ["なぜ直したいか（必須）", "今どこまで（必須）", "次にやること（必須）", "誰の判断待ち（必須）", "完成の定義（必須）"],
+  feature: ["なぜやるのか（必須）", "今どこまで（必須）", "次にやること（必須）", "誰の判断待ち（必須）", "完成の定義（必須）"],
+  todo: ["依頼内容（必須）", "今どこまで（必須）", "次にやること（必須）", "誰の判断待ち（必須）", "完了の定義（必須）"],
+};
+
+for (const name of Object.keys(DEFAULT_FORMS)) {
+  test(`既定の ${name} フォーム: 必須欄を埋めれば緑、5 見出しにあたる欄が 1 つ欠けるか空なら赤`, () => {
+    // 作成時（見出しの繰り上げあり）と編集時（繰り上げ済みの本文）の両方
+    const checks = [(b) => checkIssue(b, { rewrite: true }), (b) => checkIssue(rewriteIssueHeadings(b))];
+    const names = ["背景", "今どこまで", "次にやること", "誰の判断待ち", "完了条件"];
+    for (const check of checks) {
+      assert.deepEqual(check(submitDefault(name)), { ok: true, missing: [], empty: [], invalid: [] });
+      DEFAULT_REQUIRED[name].forEach((label, i) => {
+        // todo には任意の「背景」が別にあるので、依頼内容が無くても見出しは残り、未記入になる
+        const dropped = check(submitDefault(name, { drop: label }));
+        assert.deepEqual([...dropped.missing, ...dropped.empty], [names[i]], `欠け: ${label}`);
+        assert.deepEqual(check(submitDefault(name, { blank: label })).empty, [names[i]], `空: ${label}`);
+      });
+    }
+  });
+}
+
+test("他の欄の見出しは「今どこまで」「誰の判断待ち」の代わりにならない", () => {
   for (const heading of ["何が起きたか", "手がかり", "その他", "どれくらい困っとるか"]) {
     const r = checkIssue(`## ${heading}\nあり\n`);
     assert.ok(r.missing.includes("今どこまで"), heading);
