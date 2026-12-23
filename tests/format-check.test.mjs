@@ -1296,6 +1296,10 @@ test("workflow: 中継は既定の枝のスクリプトだけで動き、PR の�
   assert.equal([...yml.matchAll(/: write$/gm)].length, 1);
   assert.match(yml, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}\n/);
   assert.equal([...yml.matchAll(/^\s+ref:/gm)].length, 1);
+  // repository を足すと、フォークのスクリプトが書き込み権限つきで動く
+  assert.doesNotMatch(yml, /^\s*repository:/m);
+  // 判定側の直下の env は PR のコードを動かすジョブにも届くので、トークンを置かない
+  assert.doesNotMatch(judge.split(/^jobs:\n/m)[0], /^(env|defaults):|secrets\.|github\.token/m);
   assert.match(yml, /persist-credentials: false\n/);
   assert.match(yml, /sparse-checkout: \.github\/scripts\n/);
   assert.match(yml, /timeout-minutes: 5\n/);
