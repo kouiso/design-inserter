@@ -1,6 +1,7 @@
 // issue と PR の「書き方」を文字の規則だけで検査する（AI・外部サービス・依存なし）。
 // 純関数（checkIssue / checkPr / shouldSkip / buildComment）と、
 // イベント JSON を読んで GitHub API にコメントを書く main を分けている。
+// PR は公開リポの制約で、読み取りだけの判定（CHECK_ONLY=1）とコメントの中継（workflow_run）に分かれる。
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -338,7 +339,8 @@ async function request(env, method, path, payload) {
     body: payload === undefined ? undefined : JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw new Error(`GitHub API ${method} ${path} -> HTTP ${response.status}`);
+    // クエリには外の人が決める枝名が入るので、ログに出さない。
+    throw new Error(`GitHub API ${method} ${path.split("?")[0]} -> HTTP ${response.status}`);
   }
   return response.status === 204 ? null : response.json();
 }
@@ -361,14 +363,135 @@ async function findMarkerComment(env, repo, number) {
 
 const REFETCH_ISSUE_ACTIONS = ["labeled", "unlabeled", "reopened"];
 
+function readRepo(env, payload) {
+  const repo = env.GITHUB_REPOSITORY || payload.repository?.full_name;
+  if (!repo) throw new Error("GITHUB_REPOSITORY がありません");
+  return repo;
+}
+
+function judge(kind, item, action) {
+  // fix-issue-headings.yml は opened のときだけ見出しを繰り上げる。同じ書き換えは opened のときだけかける。
+  return kind === "pr" ? checkPr(item.body) : checkIssue(item.body, { rewrite: action === "opened" });
+}
+
+function report(result, log) {
+  if (result.ok) {
+    log.log("OK");
+    return 0;
+  }
+  log.log(
+    `NG: missing=${result.missing.join(",")} empty=${result.empty.join(",")} invalid=${result.invalid.map((i) => i.name).join(",")}`,
+  );
+  return 1;
+}
+
+// 判定して目印コメントを合わせる。戻り値は終了コードで、API の失敗は投げる。
+async function syncComment(env, log, repo, kind, item, action) {
+  // bot が作った物には目印コメントが付くことが無いので、API を呼ばずに終える。
+  if (isBot(item.user)) {
+    log.log("skip: bot が作成");
+    return 0;
+  }
+  const existing = await findMarkerComment(env, repo, item.number);
+  const update = (body) =>
+    existing.body === body
+      ? null
+      : request(env, "PATCH", `/repos/${repo}/issues/comments/${existing.id}`, { body });
+
+  // 後から対象外になった場合、前に書いた赤いコメントが残らないよう更新する。無ければ何も書かない。
+  const skipReason = shouldSkip(kind, item);
+  if (skipReason) {
+    if (existing) await update(buildSkipComment());
+    log.log(`skip: ${skipReason}`);
+    return 0;
+  }
+
+  const result = judge(kind, item, action);
+  const body = buildComment(kind, result);
+  if (existing) await update(body);
+  else if (!result.ok) await request(env, "POST", `/repos/${repo}/issues/${item.number}/comments`, { body });
+  return report(result, log);
+}
+
+// 判定だけ。読み取り専用のトークンすら要らないように、API を一切呼ばない。
+function checkOnly(log, payload) {
+  const item = payload.pull_request;
+  if (!item) throw new Error("CHECK_ONLY は pull_request のイベントだけを扱います");
+  const skipReason = shouldSkip("pr", item);
+  if (skipReason) {
+    log.log(`skip: ${skipReason}`);
+    return 0;
+  }
+  return report(judge("pr", item), log);
+}
+
+const isText = (value) => typeof value === "string" && value !== "";
+// 閉じた直後の本文の編集も拾いつつ、昔の閉じた PR には触らないための幅。
+const CLOSED_GRACE_MS = 5 * 60 * 1000;
+
+// workflow_run で起こされた側。PR 側のコードが作った値は使わず、GitHub が payload に入れる枝の情報から PR を引き直す。
+async function relay(env, log, payload) {
+  const run = payload.workflow_run;
+  if (run.event !== "pull_request") {
+    log.log("skip: PR の実行ではない");
+    return 0;
+  }
+  if (run.head_repository === null) {
+    log.log("::notice::head のリポジトリが無いので、コメントは更新しません");
+    return 0;
+  }
+  const headId = run.head_repository?.id;
+  const owner = run.head_repository?.owner?.login;
+  const branch = run.head_branch;
+  const since = Date.parse(run.created_at) - CLOSED_GRACE_MS;
+  if (!Number.isInteger(headId) || !isText(owner) || !isText(branch) || Number.isNaN(since)) {
+    throw new Error("workflow_run の中身が想定の形ではありません");
+  }
+  const repo = readRepo(env, payload);
+  const pulls = await request(
+    env,
+    "GET",
+    `/repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=100&head=${encodeURIComponent(`${owner}:${branch}`)}`,
+  );
+  // head の指定だけに頼らない。同じ名前の枝を持つ別のフォークの PR に書かないため。
+  const targets = pulls.filter(
+    (pr) =>
+      pr.head?.repo?.id === headId &&
+      pr.head.ref === branch &&
+      pr.base?.repo?.full_name === repo &&
+      (pr.state === "open" || Date.parse(pr.updated_at) >= since),
+  );
+  if (targets.length === 0) {
+    log.log("::notice::対象の PR がありません");
+    return 0;
+  }
+  let code = 0;
+  for (const pr of targets) {
+    try {
+      if (!Number.isInteger(pr.number) || pr.number <= 0) throw new Error("PR の番号が想定の形ではありません");
+      log.log(`PR #${pr.number}`);
+      code = Math.max(code, await syncComment(env, log, repo, "pr", pr));
+    } catch (error) {
+      // 1 件の失敗で残りの PR のコメントが古いままにならないよう、続ける。
+      log.error(`format-check の実行に失敗: ${oneLine(error.message)}`);
+      code = 2;
+    }
+  }
+  return code;
+}
+
+// 例外の文には外から来た文字が混じりうるので、ログの行を増やさせない。
+const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
+
 // 戻り値は終了コード: 0 = 対象外 or そろっている、1 = 書き方が足りない、2 = 実行の失敗。
 export async function main(env = process.env, log = console) {
   try {
     if (!env.GITHUB_EVENT_PATH) throw new Error("GITHUB_EVENT_PATH がありません");
-    if (!env.GITHUB_TOKEN) throw new Error("GITHUB_TOKEN がありません");
     const payload = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+    if (env.CHECK_ONLY === "1") return checkOnly(log, payload);
+    if (!env.GITHUB_TOKEN) throw new Error("GITHUB_TOKEN がありません");
+    if (payload.workflow_run) return await relay(env, log, payload);
     const isPr = Boolean(payload.pull_request);
-    const kind = isPr ? "pr" : "issue";
     let item = isPr ? payload.pull_request : payload.issue;
     if (!item) throw new Error("イベントに issue も pull_request もありません");
     // issues イベントは PR では来ないが、念のため PR 由来の issue は見ない。
@@ -376,56 +499,20 @@ export async function main(env = process.env, log = console) {
       log.log("skip: PR 由来のイベント");
       return 0;
     }
-    // bot が作った物には目印コメントが付くことが無いので、API を呼ばずに終える。
     if (isBot(item.user)) {
       log.log("skip: bot が作成");
       return 0;
     }
-    const repo = env.GITHUB_REPOSITORY || payload.repository?.full_name;
-    if (!repo) throw new Error("GITHUB_REPOSITORY がありません");
+    const repo = readRepo(env, payload);
 
     // labeled / unlabeled / reopened の payload の本文は、ラベル付きで作った issue では
     // fix-issue-headings.yml の書き換え前の古い物のことがある。今の本文とラベルを API で読み直して判定する。
     if (!isPr && REFETCH_ISSUE_ACTIONS.includes(payload.action)) {
       item = await request(env, "GET", `/repos/${repo}/issues/${item.number}`);
     }
-
-    const existing = await findMarkerComment(env, repo, item.number);
-    const update = (body) =>
-      existing.body === body
-        ? null
-        : request(env, "PATCH", `/repos/${repo}/issues/comments/${existing.id}`, { body });
-
-    // 後から対象外になった場合、前に書いた赤いコメントが残らないよう更新する。無ければ何も書かない。
-    const skipReason = shouldSkip(kind, item);
-    if (skipReason) {
-      if (existing) await update(buildSkipComment());
-      log.log(`skip: ${skipReason}`);
-      return 0;
-    }
-
-    // fix-issue-headings.yml は opened のときだけ見出しを繰り上げる。同じ書き換えは opened のときだけかける。
-    const result = isPr
-      ? checkPr(item.body)
-      : checkIssue(item.body, { rewrite: payload.action === "opened" });
-    const body = buildComment(kind, result);
-
-    if (!result.ok) {
-      if (!existing) {
-        await request(env, "POST", `/repos/${repo}/issues/${item.number}/comments`, { body });
-      } else {
-        await update(body);
-      }
-      log.log(
-        `NG: missing=${result.missing.join(",")} empty=${result.empty.join(",")} invalid=${result.invalid.map((i) => i.name).join(",")}`,
-      );
-      return 1;
-    }
-    if (existing) await update(body);
-    log.log("OK");
-    return 0;
+    return await syncComment(env, log, repo, isPr ? "pr" : "issue", item, payload.action);
   } catch (error) {
-    log.error(`format-check の実行に失敗: ${error.message}`);
+    log.error(`format-check の実行に失敗: ${oneLine(error.message)}`);
     return 2;
   }
 }
