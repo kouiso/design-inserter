@@ -1615,6 +1615,8 @@ test("ワークフロー: 中継は既定の枝だけを取り出し、PR の he
   assert.ok(!/pull_request_target|conclusion|artifact/.test(w), w);
   assert.match(w, /if: github\.event\.workflow_run\.event == 'pull_request'\n/);
   assert.deepEqual([...w.matchAll(/^\s*ref:\s*(.+)$/gm)].map((m) => m[1]), ["${{ github.event.repository.default_branch }}"]);
+  // repository を足すと、フォークのスクリプトが書き込み権限つきで動く。
+  assert.ok(!/^\s*repository:/m.test(w), w);
   assert.ok(!/head_sha|head\.sha|head\.ref|head_ref|github\.sha|refs\/pull|merge_commit_sha/.test(w));
   assert.match(w, /persist-credentials: false/);
   assert.match(w, /sparse-checkout: \.github/);
