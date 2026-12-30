@@ -33,7 +33,7 @@ tests/ · script/test.mjs   実際のテストコード
 
 | 環境 | 用途 | 起動 | 接続先 | 前提 |
 |---|---|---|---|---|
-| ローカル静的 | Phase 1・2・3 | 不要 | — | PHP 8.2 / Node 22+ / Composer（ローカルの Composer・PHPUnit・PHPCS 用。配布プラグインの実行要件は PHP 7.4+） |
+| ローカル静的 | Phase 1・2・3 | 不要 | — | PHP 8.2 / Node 22+ / Composer（ローカルの Composer・PHPUnit・PHPCS 用。配布プラグインの実行要件は PHP 7.4+） / jq（`pnpm test` の Slack 通知 workflow の試験が使う） |
 | Docker dev WP | Phase 5 実機確認 | `docker compose up -d --wait` | `http://localhost:8080`（`admin` / `admin`） | Docker 稼働。ポート 8080・3316 が空いとること |
 | Playwright E2E（fresh install） | Phase 4 | `pnpm run e2e:fresh` | ポート 18082（spec が専用 compose を生成） | Docker 稼働。Chromium |
 | Playwright E2E（Template Party） | Phase 4 | `pnpm run e2e:template-party` | ポート 18083（同上） | Docker 稼働。Chromium。git-crypt 復号済み |

@@ -77,6 +77,8 @@ async function runScript(source, { comments = [], payload, env = {}, fetchImpl, 
 
 /** run の中身を、送る内容を書き出すだけの偽の curl で動かす。 */
 function runShell(source, env) {
+  // jq が無いと bash の 127 だけが出て分かりにくいので、先に理由を言う。
+  assert.equal(spawnSync("jq", ["--version"]).status, 0, "jq が無い。この試験は workflow の jq を実際に動かすので、jq を入れてから流す（doc/test-spec.md の「テスト環境」）");
   const dir = mkdtempSync(join(tmpdir(), "slack-workflow-"));
   try {
     const out = join(dir, "payload.json");
