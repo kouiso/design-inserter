@@ -649,7 +649,11 @@ test("scan: 65536 文字の 1 行で、どの規則も二乗に遅くならな�
       const where = `${rule.id} が ${JSON.stringify(unit)} の 65536 文字で ${Math.round(elapsed)}ms かかった`;
       assert.ok(elapsed < 5000, where);
       // なぜ: 混んだ実行機では正しいコードも 500ms を超える。超えた時だけ、長さ 1/4 との比（線形は約 4、二乗は約 16）で見る。
-      if (elapsed >= 500) assert.ok(elapsed / time(big(unit, 16384), single) < 10, `${where}（二乗に伸びている）`);
+      // 片方だけに負荷が当たっても比が崩れないように、両方を測り直して最小値どうしを比べる。
+      if (elapsed >= 500) {
+        const fastest = (size) => Math.min(...Array.from({ length: 3 }, () => time(big(unit, size), single)));
+        assert.ok(Math.min(elapsed, fastest(65536)) / fastest(16384) < 10, `${where}（二乗に伸びている）`);
+      }
     }
   }
   const start = performance.now();
