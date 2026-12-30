@@ -203,7 +203,7 @@ test("extractTarget: イベントごとに本文・番号・目印を取り出�
 });
 
 // ---- ローカル HTTP サーバーを GitHub API に見立てた実走 ----
-function startFakeGitHub({ failWrites = false, preload = [], pulls = [], failIssues = [], brokenPulls = null } = {}) {
+function startFakeGitHub({ failWrites = false, preload = [], pulls = [], failIssues = [], brokenPulls = null, current = {} } = {}) {
   const state = { comments: [...preload], requests: [], nextId: 1000 };
   const server = http.createServer((req, res) => {
     let raw = "";
@@ -223,6 +223,8 @@ function startFakeGitHub({ failWrites = false, preload = [], pulls = [], failIss
         const page = Number(url.searchParams.get("page") ?? 1);
         return send(200, state.comments.filter((c) => c.issue === Number(m[1])).slice((page - 1) * perPage, page * perPage));
       }
+      // 今の本文の読み直し。current に無い物は 404（起動した時の本文で続ける）。
+      if (req.method === "GET" && Object.hasOwn(current, url.pathname)) return send(200, current[url.pathname]);
       // なぜ: head の絞り込みを効かせない。本物が余分な PR を返しても、スクリプト側の照合で弾けるかを見るため。
       if (req.method === "GET" && url.pathname === "/repos/o/r/pulls") {
         if (brokenPulls === null) return send(200, pulls);
@@ -604,28 +606,55 @@ test("scan: URL の資格情報は個人メールとして数えない（接続�
   assert.deepEqual(ids(scan(`連絡先: mailto:${fakes["personal-email"]()}`, rules)), ["personal-email"]);
 });
 
+test("実走: 古い編集の実行が後から動いても、今の本文で判定して OK を上書きしない", async () => {
+  const stale = fakes["aws-access-key"]();
+  const clean = { title: "題名", body: "直した", number: 7 };
+  const commented = { body: "直した", user: { login: "someone" } };
+  const cases = [
+    ["issues", issueEvent(7, stale), "/repos/o/r/issues/7", clean],
+    ["issue_comment", { issue: { number: 7 }, comment: { id: 5, body: stale, user: { login: "someone" } } }, "/repos/o/r/issues/comments/5", commented],
+    ["pull_request_review_comment", { pull_request: { number: 7 }, comment: { id: 6, body: stale, user: { login: "someone" } } }, "/repos/o/r/pulls/comments/6", commented],
+    ["pull_request_review", { pull_request: { number: 7 }, review: { id: 8, body: stale, user: { login: "someone" } } }, "/repos/o/r/pulls/7/reviews/8", commented],
+  ];
+  for (const [eventName, event, path, now] of cases) {
+    const api = await startFakeGitHub({ current: { [path]: now } });
+    try {
+      const r = await runScript({ eventName, event, apiUrl: api.url });
+      assert.equal(r.code, 0, `${eventName}: ${r.output}`);
+      assert.equal(api.writes().length, 0, eventName);
+    } finally {
+      await api.close();
+    }
+  }
+});
+
 // ---- 長い 1 行でも遅くならない ----
-test("scan: 65536 文字の 1 行で、どの規則も 500ms 未満（二乗に遅くならない）", () => {
-  const big = (unit) => unit.repeat(Math.ceil(65536 / unit.length)).slice(0, 65536);
+test("scan: 65536 文字の 1 行で、どの規則も二乗に遅くならない", () => {
+  const big = (unit, size = 65536) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
   const units = [
     "a", "a.", "A1", "-", " ", "@", "a@", "a@b.", "a@b.c.", "%40", "%", "ＡＢ",
     "pass" + "word", "pass" + "word=", "pass" + "word: ", "token=a1", "'" + PW + "' => '", "パスワード: ",
     "sk-", "sk-ant-", "gh" + "p_", "github" + "_pat_", "xo" + "xb-", "sk" + "_live_", "AI" + "za", "AK" + "IA",
     "postgres://a:", "postgres://a:b@", "-----BEGIN A ", "Bear" + "er ey" + "Jaaaaaaaaaaa.", "\t", "a\n",
   ];
+  const time = (text, compiled) => {
+    const start = performance.now();
+    scan(text, compiled);
+    return performance.now() - start;
+  };
   for (const rule of rulesJson.rules) {
     const single = compileRules([rule]);
     for (const unit of units) {
-      const text = big(unit);
-      const start = performance.now();
-      scan(text, single);
-      const elapsed = performance.now() - start;
-      assert.ok(elapsed < 500, `${rule.id} が ${JSON.stringify(unit)} の 65536 文字で ${Math.round(elapsed)}ms かかった`);
+      const elapsed = time(big(unit), single);
+      const where = `${rule.id} が ${JSON.stringify(unit)} の 65536 文字で ${Math.round(elapsed)}ms かかった`;
+      assert.ok(elapsed < 5000, where);
+      // なぜ: 混んだ実行機では正しいコードも 500ms を超える。超えた時だけ、長さ 1/4 との比（線形は約 4、二乗は約 16）で見る。
+      if (elapsed >= 500) assert.ok(elapsed / time(big(unit, 16384), single) < 10, `${where}（二乗に伸びている）`);
     }
   }
   const start = performance.now();
   for (const unit of units) scan(big(unit), rules);
-  assert.ok(performance.now() - start < 5000, "全規則を通しても遅くならない");
+  assert.ok(performance.now() - start < 30000, "全規則を通しても止まらない");
 });
 
 // ---- 追加規則の型の確認 ----
@@ -752,7 +781,7 @@ test("実走: 目印コメントが 101 件目以降にあっても、ページ�
   try {
     const r = await runScript({ eventName: "issues", event: issueEvent(95, fakes["aws-access-key"]()), apiUrl: api.url });
     assert.equal(r.code, 1, r.output);
-    const gets = api.state.requests.filter((q) => q.method === "GET");
+    const gets = api.state.requests.filter((q) => q.method === "GET" && q.path === "/repos/o/r/issues/95/comments");
     assert.deepEqual(gets.map((q) => q.search), ["?per_page=100&page=1", "?per_page=100&page=2"]);
     assert.equal(api.writes().length, 1);
     assert.equal(api.writes()[0].method, "PATCH");

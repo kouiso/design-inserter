@@ -275,7 +275,8 @@ function startFakeApi(initialComments = []) {
     failWith: null,
     failOn: null,
     pulls: [],
-    issue: null,
+    // undefined はイベントと同じ物を返す。null は読めない（404）
+    issue: undefined,
   };
   const server = createServer((req, res) => {
     let raw = "";
@@ -294,7 +295,8 @@ function startFakeApi(initialComments = []) {
       if (req.method === "GET" && url.pathname === "/repos/o/r/pulls") return send(200, state.pulls);
       const issueGet = url.pathname.match(/^\/repos\/o\/r\/issues\/(\d+)$/);
       if (req.method === "GET" && issueGet) {
-        return state.issue ? send(200, state.issue) : send(404, { message: "no issue" });
+        const current = state.issue === undefined ? state.eventIssue : state.issue;
+        return current ? send(200, current) : send(404, { message: "no issue" });
       }
       const list = url.pathname.match(/^\/repos\/o\/r\/issues\/(\d+)\/comments$/);
       const one = url.pathname.match(/^\/repos\/o\/r\/issues\/comments\/(\d+)$/);
@@ -330,6 +332,7 @@ function startFakeApi(initialComments = []) {
 }
 
 function runScript(api, event, extraEnv = {}) {
+  api.eventIssue = event.issue;
   const dir = mkdtempSync(join(tmpdir(), "format-check-"));
   const eventPath = join(dir, "event.json");
   writeFileSync(eventPath, JSON.stringify(event));
@@ -1100,17 +1103,43 @@ test("実行: labeled / unlabeled / reopened は payload でなく API の今の
   }
 });
 
-test("実行: opened / edited / PR は payload の本文で判定し、issue の読み直しはしない", async () => {
+test("実行: opened / PR は payload の本文で判定し、issue の読み直しはしない", async () => {
   const api = await startFakeApi();
   try {
     api.issue = { number: 7, body: "API の本文は見ない", user: human, labels: [] };
     assert.equal((await runScript(api, { ...issueEvent(GOOD_ISSUE), action: "opened" })).code, 0);
-    assert.equal((await runScript(api, { ...issueEvent(GOOD_ISSUE), action: "edited" })).code, 0);
     assert.equal((await runScript(api, { ...prEvent(GOOD_PR), action: "reopened" })).code, 0);
     assert.ok(api.requests.every((q) => !/^\/repos\/o\/r\/issues\/\d+$/.test(q.path)));
   } finally {
     await api.close();
   }
+});
+
+test("実行: edited は今の本文を読み直す（古い編集の実行が後から動いても、古い結果で上書きしない）", async () => {
+  const api = await startFakeApi();
+  try {
+    api.issue = { number: 7, body: GOOD_ISSUE, user: human, labels: [] };
+    const stale = await runScript(api, { ...issueEvent("## 背景\nあり\n"), action: "edited" });
+    assert.equal(stale.code, 0, stale.stderr);
+    assert.equal(api.writes().length, 0);
+  } finally {
+    await api.close();
+  }
+});
+
+test("中身: c++ や c# の付いた空のコードブロックは中身にしない", () => {
+  for (const info of ["c++", "c#", "js title=a"]) {
+    assert.equal(hasContent(`\`\`\`${info}\n\`\`\``), false, info);
+    assert.equal(hasContent(`~~~${info}\n~~~`), false, info);
+    assert.equal(hasContent(`\`\`\`${info}\nint x;\n\`\`\``), true, info);
+  }
+});
+
+test("速さ: 閉じないバッククォートの長い並びと、多数のコメントでも二乗に遅くならない", () => {
+  const body = `${"<!---->".repeat(100)}text ${"\`".repeat(8000)}`;
+  const start = performance.now();
+  checkPr(body);
+  assert.ok(performance.now() - start < 5000, `${Math.round(performance.now() - start)}ms`);
 });
 
 // ---------- PR は判定（読み取りだけ）とコメントの中継（workflow_run）に分ける ----------

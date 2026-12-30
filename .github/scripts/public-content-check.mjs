@@ -457,6 +457,29 @@ function inspect(target, compiled) {
   );
 }
 
+// ---- 今の本文の読み直し ----
+
+/**
+ * なぜ: 実行の順は編集の順と限らない。起動した時の本文のままコメントすると、古い結果が新しい結果を上書きする。
+ */
+async function currentEvent(api, repo, eventName, event) {
+  switch (eventName) {
+    case "issues":
+      return { ...event, issue: await api.call("GET", `/repos/${repo}/issues/${event.issue.number}`) };
+    case "issue_comment":
+      return { ...event, comment: await api.call("GET", `/repos/${repo}/issues/comments/${event.comment.id}`) };
+    case "pull_request_review_comment":
+      return { ...event, comment: await api.call("GET", `/repos/${repo}/pulls/comments/${event.comment.id}`) };
+    case "pull_request_review":
+      return {
+        ...event,
+        review: await api.call("GET", `/repos/${repo}/pulls/${event.pull_request.number}/reviews/${event.review.id}`),
+      };
+    default:
+      return event;
+  }
+}
+
 // ---- workflow_run からの中継 ----
 
 // なぜ: 閉じた直後の本文編集を拾いつつ、昔に閉じた PR には触らないための余裕。
@@ -585,6 +608,17 @@ export async function run({ env = process.env, log = console.log, fetchImpl } = 
   }
 
   // なぜ: pull_request の検査はトークンを持たない。コメントは workflow_run の中継が書く。
+  const repo = env.GITHUB_REPOSITORY || event.repository?.full_name;
+  const api = apiClient({ apiUrl: env.GITHUB_API_URL || "https://api.github.com", token: env.GITHUB_TOKEN ?? "", fetchImpl });
+  if (!checkOnly) {
+    try {
+      target = extractTarget(eventName, await currentEvent(api, repo, eventName, event));
+    } catch (error) {
+      // なぜ: 読み直せなくても検査は止めない。起動した時の本文で続ける。
+      log(`::warning title=公開内容チェック::今の本文を読み直せませんでした: ${sanitizeLog(error.message)}`);
+    }
+  }
+
   const findings = inspect(target, compiled);
   const failed = findings.length > 0;
   for (const f of findings) log(`当たり: ${describeFindingForLog(f)}`);
@@ -597,8 +631,6 @@ export async function run({ env = process.env, log = console.log, fetchImpl } = 
   // コメントの作成・更新。失敗しても検査の結果（終了コード）は変えない。
   // なぜ: フォークからのレビューコメントなど、書き込み権限が無い起動でも「赤」だけは確実に出す。
   try {
-    const repo = env.GITHUB_REPOSITORY || event.repository?.full_name;
-    const api = apiClient({ apiUrl: env.GITHUB_API_URL || "https://api.github.com", token: env.GITHUB_TOKEN ?? "", fetchImpl });
     await upsertComment(api, repo, target, findings, log);
   } catch (error) {
     log(`::warning title=公開内容チェック::コメントを書けませんでした: ${sanitizeLog(error.message)}`);

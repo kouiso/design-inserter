@@ -33,7 +33,8 @@ jobs:
               }
             );
             const alreadyTriggered = comments.some(c =>
-              c.body?.includes('<!-- devin-slack-triggered -->')
+              // 目印は誰でも書けるので、bot が書いた物だけを送信済みとみなす
+              c.user?.login === 'github-actions[bot]' && c.body?.includes('<!-- devin-slack-triggered -->')
             );
             if (alreadyTriggered) {
               core.notice('Devin session already triggered for this issue. Skipping.');
@@ -51,37 +52,47 @@ jobs:
         with:
           script: |
             const issue = context.payload.issue;
+            // 課題の題は外の人が決めるので、Slack の mention やリンクの記法にしない
+            const title = issue.title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-            const message = `<@${process.env.DEVIN_USER_ID}>\n!swe\n${issue.title}\n${issue.html_url}\nPlease handle this issue. First, create a plan and share it before implementing. Think in English, respond in Japanese.`;
+            const message = `<@${process.env.DEVIN_USER_ID}>\n!swe\n${title}\n${issue.html_url}\nPlease handle this issue. First, create a plan and share it before implementing. Think in English, respond in Japanese.`;
 
-            const resp = await fetch('https://slack.com/api/chat.postMessage', {
-              method: 'POST',
-              headers: {
-                'Authorization': `Bearer ${process.env.SLACK_BOT_TOKEN}`,
-                'Content-Type': 'application/json; charset=utf-8',
-              },
-              body: JSON.stringify({
-                channel: process.env.SLACK_CHANNEL_ID,
-                text: message,
-              }),
+            // 目印を先に書く。後に書くと、書き込みに失敗した時の rerun で同じ依頼を二重に送る
+            const { data: marker } = await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              body: ':robot_face: Devin session triggered via Slack <!-- devin-slack-triggered -->',
             });
 
-            const data = await resp.json();
+            let data;
+            try {
+              const resp = await fetch('https://slack.com/api/chat.postMessage', {
+                method: 'POST',
+                headers: {
+                  'Authorization': `Bearer ${process.env.SLACK_BOT_TOKEN}`,
+                  'Content-Type': 'application/json; charset=utf-8',
+                },
+                body: JSON.stringify({
+                  channel: process.env.SLACK_CHANNEL_ID,
+                  text: message,
+                }),
+              });
+              data = await resp.json();
+            } catch (error) {
+              // 届いたかどうか分からないので目印は残す
+              core.setFailed(`Slack の応答が読めません: ${error.message}。Slack に届いていなければ、目印コメントを消してから rerun してください`);
+              return;
+            }
+
             if (!data.ok) {
+              // Slack が断った時は送れていないので、目印を消してやり直せるようにする
+              await github.rest.issues.deleteComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: marker.id,
+              });
               core.setFailed(`Slack API error: ${data.error || 'unknown'}`);
             } else {
               core.info(`Slack message posted: ts=${data.ts} text=${data.message?.text}`);
             }
-
-      - name: Post marker comment
-        if: success() && steps.duplicate-check.outputs.skip == 'false'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.payload.issue.number,
-              body: ':robot_face: Devin session triggered via Slack <!-- devin-slack-triggered -->',
-            });
-

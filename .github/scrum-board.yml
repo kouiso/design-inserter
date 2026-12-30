@@ -1,5 +1,5 @@
-owner: {owner}
-project_number: {number}
+owner: kouiso
+project_number: 63
 worker_default: {worker}
 capacity: shared
 statuses: [Backlog, In progress, In review, Done]

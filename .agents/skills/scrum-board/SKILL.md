@@ -13,15 +13,15 @@ description: この repo の作業は GitHub Project で管理する — 次に�
 
 `<owner>` と `<番号>` は `.github/scrum-board.yml` から取る。指示で別の盤（試しの写し等）が指定されとる時はそっちを優先する。
 
-- カード一覧: `gh project item-list <番号> --owner <owner> --limit 0 --format json`（既定は30件打ち切り。ただしこの出力には Status しか出ない）
+- カード一覧: `gh project item-list <番号> --owner <owner> --limit 1000 --format json`（既定は30件打ち切り。`--limit 0` も30件になる。返った件数が指定と同じなら増やして取り直す。この出力には Status しか出ない）
 - Iteration・Wait・Priority・End date の項目値は `item-list` では取れない。GraphQL で取る（org の盤は `organization`・個人の盤は `user` に変える）:
 
 ```
-gh api graphql -f query='{organization(login:"<owner>"){projectV2(number:<番号>){items(first:100){nodes{content{__typename ... on Issue{number state}} it:fieldValueByName(name:"Iteration"){...on ProjectV2ItemFieldIterationValue{title}} st:fieldValueByName(name:"Status"){...on ProjectV2ItemFieldSingleSelectValue{name}} wt:fieldValueByName(name:"Wait"){...on ProjectV2ItemFieldSingleSelectValue{name}} pr:fieldValueByName(name:"Priority"){...on ProjectV2ItemFieldSingleSelectValue{name}} ed:fieldValueByName(name:"End date"){...on ProjectV2ItemFieldDateValue{date}}} pageInfo{hasNextPage endCursor}}}}}'
+gh api graphql -f query='{organization(login:"<owner>"){projectV2(number:<番号>){items(first:100){nodes{content{__typename ... on Issue{number state}} it:fieldValueByName(name:"Iteration"){...on ProjectV2ItemFieldIterationValue{title startDate duration}} st:fieldValueByName(name:"Status"){...on ProjectV2ItemFieldSingleSelectValue{name}} wt:fieldValueByName(name:"Wait"){...on ProjectV2ItemFieldSingleSelectValue{name}} pr:fieldValueByName(name:"Priority"){...on ProjectV2ItemFieldSingleSelectValue{name}} ed:fieldValueByName(name:"End date"){...on ProjectV2ItemFieldDateValue{date}}} pageInfo{hasNextPage endCursor}}}}}'
 ```
 
 - 100件を超える盤は `pageInfo.endCursor` でページ送りして全件取る
-- 「今週」= 今日を含む Iteration
+- 「今週」= 今日を含む Iteration（`startDate` から `duration` 日の間に今日がある物）
 
 ## 次にやる物
 
@@ -39,10 +39,11 @@ gh api graphql -f query='{organization(login:"<owner>"){projectV2(number:<番号
    （node_id は `gh api repos/<owner>/<repo>/issues/<番号>` の `node_id`）
 4. 3 件とも盤に入れる: `gh project item-add <番号> --owner <owner> --url <issue の URL>`
 5. 項目を埋める（全件）:
-   - `gh project field-list <番号> --owner <owner>` で Iteration・Priority・Estimate・Size の field-id と Iteration の選択肢 id を取る
+   - `gh project field-list <番号> --owner <owner> --format json` で Iteration・Priority・Estimate・Size の field-id と、Priority・Size の選択肢 id を取る
+   - Iteration の id は `field-list` に出ないので GraphQL で取る（org の盤は `organization`）: `gh api graphql -f query='{user(login:"<owner>"){projectV2(number:<番号>){field(name:"Iteration"){...on ProjectV2IterationField{id configuration{iterations{id title startDate duration}}}}}}}'`
    - `gh project item-edit --project-id <project_id> --id <item_id> --field-id <field_id> --iteration-id <iteration_id>`（数値項目は `--number`、単選は `--single-select-option-id`）
    - 値: Iteration=今日を含む週・Priority=P0/P1/P2・Estimate=時間・Size
-6. 全部できたか `gh project item-list <番号> --owner <owner> --limit 0 --format json` と issue の `subIssues` で確かめる。出来んかったこと（盤登録・項目・sub-issue どれでも）を「済み」と書かない。失敗した所をそのまま報告する。
+6. 全部できたか `gh project item-list <番号> --owner <owner> --limit 1000 --format json` と issue の `subIssues` で確かめる。出来んかったこと（盤登録・項目・sub-issue どれでも）を「済み」と書かない。失敗した所をそのまま報告する。
 7. 分け方・親子・PR との繋げ方の詳しいルールは skill `psp`（§2.5・§5）に従う。
 
 ## Status の動かし方
@@ -60,7 +61,7 @@ gh api graphql -f query='{organization(login:"<owner>"){projectV2(number:<番号
 
 - 今週の Iteration で終わらん物は次の Iteration へ（Carryover を 1 足す）。
 - 今週が全部終わったら次の Iteration の上から今週へ入れる。
-- **手で動かす時は必ず keeper を使う**（`kouiso/.github` の `scripts/scrum_keeper/`。無ければ `git clone --depth 1 https://github.com/kouiso/.github`）:
+- **手で動かす時は必ず keeper を使う**（`kouiso/.github` の `scripts/scrum_keeper/`。無ければこの repo の外へ取る: `git clone --depth 1 https://github.com/kouiso/.github ../kouiso-dot-github` して、その中で下を実行する）:
   `python3 scripts/scrum_keeper/scrum_keeper.py --board <owner>/<番号> --job carryover --dry-run` で先に確認。本実行は `--ledger-dir <dir> --state-dir <dir>` を付ける（`--job okawari` も同じ形）
 - やむを得ず手で動かす場合も動かした物の Carryover 項目を 1 足す。
 

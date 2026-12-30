@@ -47,6 +47,10 @@ jobs:
       - name: Secret scan workflow contracts
         run: node --test tests/secret-scan.test.mjs
 
+      # なぜ: Slack 通知の workflow は起動するまで動かないので、中身をここで実走しておく。
+      - name: Slack notification workflow tests
+        run: node --test tests/slack-workflows.test.mjs
+
       - name: PHP syntax check
         run: node .github/ci/run.mjs php-lint
 
