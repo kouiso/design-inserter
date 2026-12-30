@@ -39,5 +39,21 @@ jobs:
       - name: Shared CI entry contracts
         run: node --test .github/ci/check.test.mjs
 
+      # なぜ: develop 向け PR は test.yml が走らんので、書き方チェックの契約はここでも流す。
+      - name: Issue/PR format check contracts
+        run: node --test tests/format-check.test.mjs
+
+      # なぜ: 秘密検査の workflow の固定が緩んだのを、develop 向け PR でも見つける。
+      - name: Secret scan workflow contracts
+        run: node --test tests/secret-scan.test.mjs
+
+      # なぜ: Slack 通知の workflow は起動するまで動かないので、中身をここで実走しておく。
+      - name: Slack notification workflow tests
+        run: node --test tests/slack-workflows.test.mjs
+
       - name: PHP syntax check
         run: node .github/ci/run.mjs php-lint
+
+      # なぜ: 公開内容チェック (#114) のテストは依存なしの Node だけで動く。develop 向け PR でも必ず流す。
+      - name: Public content check tests
+        run: node --test tests/public-content-check.test.mjs

@@ -88,6 +88,17 @@ function testGitVisibility() {
     'tests/portable-smoke-integration.php',
     'tests/generate-ready-checklist.test.mjs',
     'tests/build-plugin-zip.test.mjs',
+    'tests/public-content-check.test.mjs',
+    '.github/scripts/public-content-check.mjs',
+    '.github/public-content-rules.json',
+    '.github/workflows/public-content-check.yml',
+    '.github/workflows/pr-public-content-comment.yml',
+    'tests/format-check.test.mjs',
+    'tests/secret-scan.test.mjs',
+    '.github/workflows/trufflehog.yml',
+    '.github/scripts/format-check.mjs',
+    '.github/workflows/issue-pr-format-check.yml',
+    '.github/workflows/pr-format-comment.yml',
     'script/test.mjs',
     'script/wp-smoke.mjs',
     'script/build-plugin-zip.mjs',
@@ -500,6 +511,52 @@ function testBuildCatalogGuard() {
   }
 }
 
+// 公開リポの issue・PR・コメントを検査するワークフロー (#114)。偽の GitHub API サーバーで実走する。
+function testPublicContentCheck() {
+  const result = run('node', ['--test', 'tests/public-content-check.test.mjs']);
+  if (result.status === 0) {
+    pass('Public content check detects secrets / emails, stays quiet on normal text, and never echoes matches');
+  } else {
+    fail(`Public content check failed\n${result.stderr || result.stdout}`);
+  }
+}
+
+// issue / PR の書き方チェック（.github/scripts/format-check.mjs）。偽の GitHub API を立てて実走させる。
+function testFormatCheck() {
+  const result = run('node', ['--test', 'tests/format-check.test.mjs']);
+  if (result.status === 0) {
+    pass('Issue / PR format check goes red on missing sections and green once fixed');
+  } else {
+    fail(`Issue / PR format check failed\n${result.stdout || ''}${result.stderr || ''}`);
+  }
+}
+
+// コードの秘密検査 (#114 項目4)。ここで走るのは workflow の形の契約で、実走は環境変数がある時だけ。
+function testSecretScan() {
+  const result = run('node', ['--test', 'tests/secret-scan.test.mjs']);
+  if (result.status === 0) {
+    // 実走していないのを「検証済み」と読まれないように、その1行はそのまま出す
+    for (const line of (result.stdout || '').split('\n')) {
+      if (line.includes('実走はしていない')) {
+        console.log(line.trimEnd());
+      }
+    }
+    pass('Secret scan workflow is pinned, unverified keys fail it, and permissions stay read-only');
+  } else {
+    fail(`Secret scan check failed\n${result.stdout || ''}${result.stderr || ''}`);
+  }
+}
+
+// Slack へ通知する workflow (#114)。YAML の script / run を偽の GitHub と偽の curl で実走する。
+function testSlackWorkflows() {
+  const result = run('node', ['--test', 'tests/slack-workflows.test.mjs']);
+  if (result.status === 0) {
+    pass('Slack workflows trust only bot markers and escape outside text');
+  } else {
+    fail(`Slack workflow check failed\n${result.stdout || ''}${result.stderr || ''}`);
+  }
+}
+
 // 実データを見る側。ロック環境では skip せず「locked」と印字して通し、
 // 復号済み環境ではカタログ退行の検出器になる。
 function testTemplatePartyCatalogState() {
@@ -525,6 +582,10 @@ testRenderSmoke();
 testPartCodeFuncs();
 testReadyChecklistArtifactSelection();
 testBuildCatalogGuard();
+testPublicContentCheck();
+testFormatCheck();
+testSecretScan();
+testSlackWorkflows();
 testTemplatePartyCatalogState();
 
 if (failures > 0) {

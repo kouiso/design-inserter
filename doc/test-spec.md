@@ -33,7 +33,7 @@ tests/ · script/test.mjs   実際のテストコード
 
 | 環境 | 用途 | 起動 | 接続先 | 前提 |
 |---|---|---|---|---|
-| ローカル静的 | Phase 1・2・3 | 不要 | — | PHP 8.2 / Node 22+ / Composer（ローカルの Composer・PHPUnit・PHPCS 用。配布プラグインの実行要件は PHP 7.4+） |
+| ローカル静的 | Phase 1・2・3 | 不要 | — | PHP 8.2 / Node 22+ / Composer（ローカルの Composer・PHPUnit・PHPCS 用。配布プラグインの実行要件は PHP 7.4+） / jq（`pnpm test` の Slack 通知 workflow の試験が使う） |
 | Docker dev WP | Phase 5 実機確認 | `docker compose up -d --wait` | `http://localhost:8080`（`admin` / `admin`） | Docker 稼働。ポート 8080・3316 が空いとること |
 | Playwright E2E（fresh install） | Phase 4 | `pnpm run e2e:fresh` | ポート 18082（spec が専用 compose を生成） | Docker 稼働。Chromium |
 | Playwright E2E（Template Party） | Phase 4 | `pnpm run e2e:template-party` | ポート 18083（同上） | Docker 稼働。Chromium。git-crypt 復号済み |
@@ -76,6 +76,7 @@ Template Party 依存のアサーションは鍵なしモードで **skip とし
 | `DI-CMP` | 互換性・ライフサイクル |
 | `DI-SCR` | スクレイパー |
 | `DI-E2E` | 統合シナリオ |
+| `DI-OPS` | リポジトリ運用の自動化（Actions のチェックなど。プラグイン本体ではない） |
 
 ### 現状ステータス
 
@@ -438,6 +439,40 @@ Template Party 依存のアサーションは鍵なしモードで **skip とし
 | DI-E2E-010 | 生成ページがフルページテンプレートで表示される | `full-page.php` 適用 | `UI ユーザーストーリー録画` | 実機目視 2026-07-30 [実機目視] |
 | DI-E2E-011 | 実 WP ランタイムで shortcode / block / REST が描画される | 3 経路とも期待マーカー一致 | `pnpm run smoke:wp:portable`（WP 6.9.4 + wp-sqlite-db） | 自動済 2026-07-29 [ローカル実行]（Docker dev stack 上での再確認は未） |
 | DI-E2E-012 | CI が main と全 PR で green | success | `gh run list` | 手動要 |
+
+### 4.17 DI-OPS — リポジトリ運用の自動化
+
+| ID | 確認内容 | 期待結果 | 検証方法 | 現状 |
+|---|---|---|---|---|
+| DI-OPS-030 | 書き方チェックが、アカウント既定の bug・feature・todo フォームで作った issue の欄名を 5 見出しとして受ける | 必須欄を埋めれば緑。5 見出しにあたる欄が 1 つ欠けるか空なら、その見出しが赤 | `tests/format-check.test.mjs`（`pnpm test` 経由） | 自動済 2026-12-23 [ローカル実行]（既定のフォームに 3 欄が入ってから実際の issue で緑になる） |
+| DI-OPS-031 | PR の書き方の判定は `pull_request`（公開リポでは `pull_request_target` が既定で遮断されるため）で、権限は `contents: read` だけ。トークン・secret を渡さず、`CHECK_ONLY=1` で API を呼ばない | 足りなければ赤、そろえば緑。API の呼び出しは 0 件 | `tests/format-check.test.mjs`（`pnpm test` 経由）+ `actionlint` | 自動済 2026-12-23 [ローカル実行]（実際の起動は未確認。限界: PR の中で workflow を書き換えれば外せる。衝突中の PR では起動しない。うっかりを知らせる検査で、悪意を止める物ではない） |
+| DI-OPS-032 | PR のコメントは `workflow_run` の中継が既定の枝のスクリプトで書く。head のリポジトリ id と枝から API で PR を引き直し、今の本文で判定する。別のフォークの同名の枝と、古い閉じた PR は触らない | 作成 → 同じコメントを更新。書き込みに失敗すれば exit 2 | 同上（偽の GitHub API で実走） | 自動済 2026-12-23 [ローカル実行]（中継は main に入ってから動く。実際の起動は未確認） |
+| DI-OPS-033 | Slack へ通知する 2 つの workflow は、`github-actions[bot]` の目印コメントだけを数え（全ページ）、外の人が決める題の `& < >` を置き換える。Devin の依頼は目印を先に書き、Slack が断れば消す | 期待どおり。Slack へは送らない | `tests/slack-workflows.test.mjs`（`pnpm test` 経由） | 自動済 2026-12-31 [ローカル実行]（GitHub 上の実際の起動は未確認） |
+| DI-OPS-034 | issue の `edited` と公開内容チェックのコメントは、起動した時の本文でなく今の本文を API で読み直して判定する | 古い実行が後から動いても上書きしない | `tests/format-check.test.mjs`・`tests/public-content-check.test.mjs` | 自動済 2026-12-31 [ローカル実行]（GitHub 上の実際の起動は未確認） |
+
+| ID | 確認内容 | 期待結果 | 検証方法 | 現状 |
+|---|---|---|---|---|
+| DI-OPS-001 | 公開内容チェックが、秘密の値・DB 接続文字列・個人メールの作り物で当たる | 規則 id・行番号・件数が正しい | `tests/public-content-check.test.mjs`（`pnpm test` 経由） | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-002 | 普通の開発の文章（GITHUB_TOKEN という語、`Closes #12`、コード例、noreply・example ドメイン）で当たらない | 当たりなし | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-003 | コメント本文とログに、当たった文字を含まない | 含まない | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-004 | 偽の GitHub API で、目印コメントの作成→更新→OK 更新、bot コメントの除外、なりすまし目印の無視 | 要求と終了コードが期待どおり | 同上（`node:http` のローカルサーバー） | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-005 | `PUBLIC_CONTENT_EXTRA_RULES`（環境変数）の追加規則が効く。未設定なら何も足さない | 効く / 足さない | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-006 | ワークフローの checkout が既定の枝を明示し（PR の head・merge を取り出さない。読み取り専用の PR 本文の判定ジョブを除く）、最小権限・SHA 固定、review 系イベントの起動と bot 除外 | 契約どおり | 同上 + `actionlint` | 自動済 2026-12-23 [ローカル実行]（実際の起動は main に入ってから。review 系は develop 向け PR で先に動く） |
+| DI-OPS-007 | 持ち主指定の語は総称にまとめ、外の人（OWNER/MEMBER/COLLABORATOR 以外）には行番号・件数を出さない | 「該当あり」だけ | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-008 | WordPress の define・PHP 配列・日本語の語・全角コロン・記号入りの値を検出し、見本は誤検知しない。Stripe・JWT・Google キー、NFKC・%XX | 検出 / 当たらない | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-009 | 65536 文字の 1 行で全規則が二乗に遅くならない（上限 5 秒。500ms を超えた時は両方の長さを 3 回ずつ測り、最小値どうしの比が 10 未満）。コメントのページング・21 行以上の当たり・ログの改行の無害化・追加規則の型検査 | 期待どおり | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-010 | 名前ごとの厳しさ（token は引用符つき 16 文字以上など）と誤検知の抑制、汎用規則に足せるのは exclude / excludeBefore だけ、クエリ・フラグメントのメール、スクリプトが無いときの成功は review 系 2 イベントだけ | 期待どおり | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-011 | 秘密の代入規則を 4 つに分け（引用符つき・token・引用符なし password 系・define）、ドット区切りの除外は token だけ。define は WordPress の鍵と …PASSWORD だけ当てる。追加規則は知らない項目名・空の規則を拒否。重なる当たりは 1 件 | 期待どおり | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-012 | secret-assignment-bare: 型の注記の形（英語の password: の直後で、後ろが ; , \| ) > [ か行末）だけパスカルケース・全部大文字を除く。= ＝ は・日本語の名前では当てる。名前の後ろは除外語方式（hash / policy / confirm など） | 当たる / 当たらない | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-013 | bare: 型の注記は ; > [ は無条件、, \| ) と行末は型らしい語尾が必要。注記の除外はパスカルケース全般。password だけの除外は狭め、弱い見本は個別に。confirm は当てる。表の区切り \| を password 系と日本語の名前に認める | 当たる / 当たらない | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-014 | Markdown の `コード` / **強調** を除いた形でも照合（行番号は元の行、二重に数えない）。名前の直後の注記（パスワード（本番））。\| は行頭が \| の表の行の形のときだけ。sha256sum などと方針の説明は値として当てない | 当たる / 当たらない | 同上 | 自動済 2026-11-27 [ローカル実行] |
+| DI-OPS-015 | 秘密検査の workflow: action は SHA 固定・検査本体の image はタグ + digest 固定、`--no-verification` と `--fail-on-scan-errors`、PR と main への push、`contents: read` だけ、資格情報を残さない、`continue-on-error` なし | 契約どおり | `tests/secret-scan.test.mjs`（`pnpm test` 経由）+ `actionlint` | 自動済 2026-12-23 [ローカル実行] |
+| DI-OPS-016 | 作り物の AWS キー対・GitHub トークン・秘密鍵の差分は赤（終了コード 183）で、値が出力に出ない。普通の文章とコードは緑 | 期待どおり | `tests/secret-scan.test.mjs`（`TRUFFLEHOG_BIN` で v3.99.9 のバイナリ、CI では `SECRET_SCAN_E2E=docker`） | 自動済 2026-12-23 [ローカル実行]（docker の経路は PR の Secret Scan で実走） |
+| DI-OPS-017 | 鍵を足して次の commit で消しても赤。BASE より前の commit にだけある鍵は緑（差分だけ見る）。起点の commit が無くて検査できない時は成功にしない | 期待どおり | 同上 | 自動済 2026-12-23 [ローカル実行]（docker の経路は PR の Secret Scan で実走） |
+| DI-OPS-040 | PR 本文の判定は `pull_request`。`CHECK_ONLY=1` は API を呼ばず、トークン無しで赤・緑を返す。判定ジョブは `contents: read` だけで secret なし、`pull_request_target` が無い | 期待どおり | `tests/public-content-check.test.mjs`（`pnpm test` 経由）+ `actionlint` | 自動済 2026-12-23 [ローカル実行]（GitHub 上の実際の起動は未確認） |
+| DI-OPS-041 | 中継（`workflow_run`）が PR を head のリポ id と枝で引き直して今の本文を検査し、コメントを作成→OK へ更新。フォークの同名の枝・古い閉じた PR は触らず、閉じた直後の編集は拾う。head が無い・対象 0 件は notice で 0 | 期待どおり | 同上（`node:http` のローカルサーバー） | 自動済 2026-12-23 [ローカル実行]（GitHub 上の実際の起動は未確認） |
+| DI-OPS-042 | 中継の失敗: 型の不備・一覧の取得失敗・コメントの書き込み失敗は 2。複数の PR は 1 件が失敗しても残りを処理。持ち主指定の語は API の author_association で隠し、当たった文字・枝名の改行をログに出さない | 期待どおり | 同上 | 自動済 2026-12-23 [ローカル実行]（GitHub 上の実際の起動は未確認） |
+| DI-OPS-043 | 中継の workflow: 既定の枝だけを取り出し、head・artifact を使わない。`contents: read` と `pull-requests: write` だけ、SHA 固定、判定側の name と一致、head ごとに直列化 | 契約どおり | 同上 + `actionlint` | 自動済 2026-12-23 [ローカル実行]（GitHub 上の実際の起動は未確認） |
 
 ---
 
