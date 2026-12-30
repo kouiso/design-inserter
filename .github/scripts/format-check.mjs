@@ -67,7 +67,8 @@ export function rewriteIssueHeadings(body) {
 }
 
 // インラインコード（`...`）。中の <!-- はコメントの始まりにしない。
-const CODE_SPAN = /(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
+// 開きはバッククォートの並びの先頭だけ。並びの途中からやり直すと、閉じが無い長い並びで二乗に遅くなる。
+const CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
 
 // 本文を行に分け、フェンスの外の HTML コメントを取り除く（行頭で始まる閉じていないコメントは本文の終わりまで）。
 // フェンスは開いた長さを覚え、閉じは「字下げ3以下・同じ文字・同じ長さ以上・情報文字列なし」だけ。
@@ -188,7 +189,8 @@ export function hasContent(content) {
       if (line === "") return false;
       if (/^#{1,6}(\s.*)?$/.test(line)) return false;
       // コードブロックの開始・終了の行そのものは中身にしない（中の行は数える）。
-      if (/^(?:`{3,}|~{3,})[\w-]*$/.test(line)) return false;
+      // 情報文字列は c++ や c# もある。バッククォートの囲みだけは、後ろにバッククォートを含むと開始にならない。
+      if (/^(?:`{3,}[^`]*|~{3,}.*)$/.test(line)) return false;
       // 区切り線（---・***・___）。
       if (/^([-*_])(?:\s*\1){2,}$/.test(line)) return false;
       // 引用の記号だけ。
@@ -361,7 +363,7 @@ async function findMarkerComment(env, repo, number) {
   return null;
 }
 
-const REFETCH_ISSUE_ACTIONS = ["labeled", "unlabeled", "reopened"];
+const REFETCH_ISSUE_ACTIONS = ["edited", "labeled", "unlabeled", "reopened"];
 
 function readRepo(env, payload) {
   const repo = env.GITHUB_REPOSITORY || payload.repository?.full_name;
@@ -506,7 +508,8 @@ export async function main(env = process.env, log = console) {
     const repo = readRepo(env, payload);
 
     // labeled / unlabeled / reopened の payload の本文は、ラベル付きで作った issue では
-    // fix-issue-headings.yml の書き換え前の古い物のことがある。今の本文とラベルを API で読み直して判定する。
+    // fix-issue-headings.yml の書き換え前の古い物のことがある。edited は実行の順が編集の順と限らない。
+    // どちらも今の本文とラベルを API で読み直して判定する。
     if (!isPr && REFETCH_ISSUE_ACTIONS.includes(payload.action)) {
       item = await request(env, "GET", `/repos/${repo}/issues/${item.number}`);
     }

@@ -24,16 +24,19 @@ jobs:
             const prNumber = context.payload.pull_request.number;
 
             // PRコメントを取得してLighthouseスコアを確認
-            const { data: comments } = await github.rest.issues.listComments({
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: prNumber,
             });
+            // 目印は誰でも書けるので、bot が書いた物だけを数える（protect-main.yml と同じ絞り方）。
+            const findMarker = (marker) =>
+              comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker));
 
             const issues = [];
 
             // Lighthouseスコア確認
-            const lhComment = comments.find(c => c.body?.includes('<!-- lighthouse-ci -->'));
+            const lhComment = findMarker('<!-- lighthouse-ci -->');
             if (lhComment) {
               // 🔴🟠のみマッチ（🟢=良好スコアは品質問題として検出しない）
               const perfMatch = lhComment.body.match(/Performance\s*\|\s*(?:🔴|🟠)\s*(\d+)/);
@@ -48,7 +51,7 @@ jobs:
             }
 
             // protect-main警告が残っていないか確認
-            const protectComment = comments.find(c => c.body?.includes('<!-- protect-main-bot -->'));
+            const protectComment = findMarker('<!-- protect-main-bot -->');
             if (protectComment) {
               issues.push({
                 type: 'protect-main',
@@ -87,7 +90,8 @@ jobs:
             --arg pr_title "$PR_TITLE" \
             --arg actor "$ACTOR" \
             --arg issues "$ISSUE_LIST" \
-            '{
+            'def slack_escape: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+            {
               channel: $channel,
               text: $text,
               blocks: [
@@ -102,7 +106,7 @@ jobs:
                 {
                   type: "section",
                   fields: [
-                    { type: "mrkdwn", text: ("*PR:*\n<" + $pr_url + "|#" + $pr_number + " " + $pr_title + ">") },
+                    { type: "mrkdwn", text: ("*PR:*\n<" + $pr_url + "|#" + $pr_number + " " + ($pr_title | slack_escape) + ">") },
                     { type: "mrkdwn", text: ("*マージ実行者:*\n" + $actor) }
                   ]
                 },

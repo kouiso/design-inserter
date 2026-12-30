@@ -547,6 +547,16 @@ function testSecretScan() {
   }
 }
 
+// Slack へ通知する workflow (#114)。YAML の script / run を偽の GitHub と偽の curl で実走する。
+function testSlackWorkflows() {
+  const result = run('node', ['--test', 'tests/slack-workflows.test.mjs']);
+  if (result.status === 0) {
+    pass('Slack workflows trust only bot markers and escape outside text');
+  } else {
+    fail(`Slack workflow check failed\n${result.stdout || ''}${result.stderr || ''}`);
+  }
+}
+
 // 実データを見る側。ロック環境では skip せず「locked」と印字して通し、
 // 復号済み環境ではカタログ退行の検出器になる。
 function testTemplatePartyCatalogState() {
@@ -575,6 +585,7 @@ testBuildCatalogGuard();
 testPublicContentCheck();
 testFormatCheck();
 testSecretScan();
+testSlackWorkflows();
 testTemplatePartyCatalogState();
 
 if (failures > 0) {
